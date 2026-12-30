@@ -1,0 +1,944 @@
+using System.Diagnostics;
+using System.Security;
+using System.Text;
+using Veyra.Core.Configuration;
+using Veyra.Core.Diagnostics;
+using Veyra.Profiles;
+
+namespace Veyra.Cli;
+
+public static class Program
+{
+    private const string Version = "1.0.0";
+
+    private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
+    {
+        "--profile", "--project", "-o", "--output", "--extends", "--file", "--folder", "--runtime",
+    };
+
+    public static int Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        try
+        {
+            return Run(args, Console.Out, Console.Error);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error VEY5000: Internal error: {ex.Message}");
+            return 1;
+        }
+    }
+
+    public static int Run(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args.Length == 0)
+        {
+            PrintHelp(output);
+            return 0;
+        }
+        var command = args[0];
+        if (command is "--help" or "-h" or "help")
+        {
+            if (command == "help" && args.Length > 1) PrintCommandHelp(args[1], output);
+            else PrintHelp(output);
+            return 0;
+        }
+        if (command is "--version" or "-v" or "version")
+        {
+            output.WriteLine($"veyra {Version}");
+            return 0;
+        }
+        var rest = args[1..];
+        return command switch
+        {
+            "new" => CommandNew(rest, output, error),
+            "init" => CommandInit(rest, output, error),
+            "run" => CommandRun(rest, output, error),
+            "build" => CommandBuild(rest, output, error),
+            "check" => CommandCheck(rest, output, error),
+            "clean" => CommandClean(rest, output, error),
+            "transpile" => CommandTranspile(rest, output, error),
+            "format" => CommandFormat(rest, output, error),
+            "add" => CommandAdd(rest, output, error),
+            "remove" => CommandRemove(rest, output, error),
+            "restore" => CommandRestore(rest, output, error),
+            "update" => CommandUpdate(rest, output, error),
+            "publish" => CommandPublish(rest, output, error),
+            "setup" => CommandSetup(rest, output, error),
+            "profile" => CommandProfile(rest, output, error),
+            "dotnet" => CommandDotNet(rest, output, error),
+            _ => UnknownCommand(command, output, error),
+        };
+    }
+
+    private static int UnknownCommand(string command, TextWriter output, TextWriter error)
+    {
+        error.WriteLine($"error VEY5001: Unknown command '{command}'.");
+        error.WriteLine("Run 'veyra --help' to see the available commands.");
+        return 2;
+    }
+
+    // ---------------------------------------------------------------- argument parsing
+
+    private sealed class ParsedArgs
+    {
+        public List<string> Positional { get; } = new();
+        public Dictionary<string, string?> Options { get; } = new(StringComparer.Ordinal);
+        public List<string> Forward { get; } = new();
+
+        public bool Has(string name) => Options.ContainsKey(name);
+        public string? Get(string name) => Options.TryGetValue(name, out var value) ? value : null;
+    }
+
+    private static ParsedArgs ParseArgs(string[] args)
+    {
+        var result = new ParsedArgs();
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (arg == "--")
+            {
+                for (var j = i + 1; j < args.Length; j++) result.Forward.Add(args[j]);
+                break;
+            }
+            if (arg.StartsWith("--", StringComparison.Ordinal) && arg.Contains('='))
+            {
+                var index = arg.IndexOf('=');
+                result.Options[arg[..index]] = arg[(index + 1)..];
+                continue;
+            }
+            if (arg.StartsWith("-", StringComparison.Ordinal) && arg.Length > 1)
+            {
+                if (ValueOptions.Contains(arg))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        result.Options[arg] = null;
+                    }
+                    else
+                    {
+                        result.Options[arg] = args[++i];
+                    }
+                }
+                else
+                {
+                    result.Options[arg] = null;
+                }
+                continue;
+            }
+            result.Positional.Add(arg);
+        }
+        return result;
+    }
+
+    private static string? ProjectOption(ParsedArgs parsed) => parsed.Get("--project");
+
+    private static void PrintDiagnostics(DiagnosticBag diagnostics, TextWriter error)
+    {
+        foreach (var diagnostic in diagnostics.Items)
+            error.WriteLine(diagnostic.Format());
+    }
+
+    // ---------------------------------------------------------------- project commands
+
+    private static int CommandNew(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (parsed.Positional.Count == 0)
+        {
+            error.WriteLine("error VEY5110: Missing project name. Usage: veyra new <name> [--profile <profile>]");
+            return 2;
+        }
+        return ProjectSetup.NewProject(parsed.Positional[0], parsed.Get("--profile"), output, error);
+    }
+
+    private static int CommandInit(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        return ProjectSetup.InitProject(parsed.Get("--profile"), output, error);
+    }
+
+    private static string? FirstFile(ParsedArgs parsed)
+    {
+        var candidate = parsed.Positional.FirstOrDefault();
+        if (candidate is null) return null;
+        return candidate.EndsWith(".vey", StringComparison.OrdinalIgnoreCase) || File.Exists(candidate) ? candidate : null;
+    }
+
+    private static PipelineResult CompileWithDiagnostics(PipelineOptions options, TextWriter error, int exitCodeOnError = 1)
+    {
+        var result = CompilerPipeline.Compile(options);
+        PrintDiagnostics(result.Diagnostics, error);
+        return result;
+    }
+
+    private static int CommandRun(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var file = FirstFile(parsed);
+        var projectOption = ProjectOption(parsed);
+        string? outputDirectory = null;
+        if (file is not null)
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(file))!;
+            if (CompilerPipeline.FindProjectRoot(directory) is null)
+                outputDirectory = Path.Combine(DotNetManager.VeyraHome, "cache", "run");
+        }
+        var result = CompileWithDiagnostics(new PipelineOptions
+        {
+            SourceFile = file,
+            ProjectDirectory = projectOption,
+            ProfileOverride = parsed.Get("--profile"),
+            OutputDirectory = outputDirectory,
+        }, error);
+        if (!result.Success)
+        {
+            error.WriteLine("error VEYR001: Build failed; the program was not run.");
+            return 1;
+        }
+        var host = DotNetManager.ResolveDotNetHost(result.ProjectDirectory);
+        var startInfo = new ProcessStartInfo(host)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.CurrentDirectory,
+        };
+        startInfo.ArgumentList.Add(result.OutputAssemblyPath!);
+        foreach (var arg in parsed.Forward) startInfo.ArgumentList.Add(arg);
+        try
+        {
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                error.WriteLine($"error VEYR002: Cannot start '{host}'.");
+                return 1;
+            }
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            error.WriteLine($"error VEYR002: Cannot run the program: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int CommandBuild(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var file = FirstFile(parsed);
+        var result = CompileWithDiagnostics(new PipelineOptions
+        {
+            SourceFile = file,
+            ProjectDirectory = ProjectOption(parsed),
+            ProfileOverride = parsed.Get("--profile"),
+            ConfigurationOverride = parsed.Has("--release") ? "Release" : null,
+        }, error);
+        if (!result.Success) return 1;
+        output.WriteLine($"Built {result.AssemblyName} ({result.Compilation!.Source.Length} chars of C#) -> {result.OutputAssemblyPath}");
+        return 0;
+    }
+
+    private static int CommandCheck(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var file = FirstFile(parsed);
+        var result = CompileWithDiagnostics(new PipelineOptions
+        {
+            SourceFile = file,
+            ProjectDirectory = ProjectOption(parsed),
+            ProfileOverride = parsed.Get("--profile"),
+            CheckOnly = true,
+        }, error);
+        if (!result.Success) return 1;
+        output.WriteLine($"Check passed: {result.SourceFiles.Count} file(s), no errors.");
+        return 0;
+    }
+
+    private static int CommandClean(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var root = parsed.Get("--project") is { } explicitDir ? Path.GetFullPath(explicitDir) : CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+        if (root is null)
+        {
+            error.WriteLine("error VEY5120: No veyra.toml found. Run 'veyra clean' inside a project.");
+            return 1;
+        }
+        var removed = 0;
+        foreach (var name in new[] { "build", "obj" })
+        {
+            var directory = Path.Combine(root, name);
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+                removed++;
+            }
+        }
+        output.WriteLine(removed > 0 ? $"Cleaned build outputs in {root}." : $"Nothing to clean in {root}.");
+        return 0;
+    }
+
+    private static int CommandTranspile(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var file = FirstFile(parsed);
+        var result = CompileWithDiagnostics(new PipelineOptions
+        {
+            SourceFile = file,
+            ProjectDirectory = ProjectOption(parsed),
+            ProfileOverride = parsed.Get("--profile"),
+            TranspileOnly = true,
+        }, error);
+        if (!result.Success) return 1;
+        var target = parsed.Get("-o") ?? parsed.Get("--output");
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            output.Write(result.GeneratedSource);
+            return 0;
+        }
+        var full = Path.GetFullPath(target!);
+        if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, result.GeneratedSource);
+            output.WriteLine($"Wrote generated C# to {full}");
+        }
+        else
+        {
+            Directory.CreateDirectory(full);
+            var path = Path.Combine(full, result.AssemblyName + ".cs");
+            File.WriteAllText(path, result.GeneratedSource);
+            output.WriteLine($"Wrote generated C# to {path}");
+        }
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- format
+
+    private static int CommandFormat(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        var check = parsed.Has("--check");
+        var files = new List<string>();
+        foreach (var path in parsed.Positional)
+        {
+            var full = Path.GetFullPath(path);
+            if (Directory.Exists(full))
+                files.AddRange(Directory.EnumerateFiles(full, "*.vey", SearchOption.AllDirectories));
+            else if (File.Exists(full))
+                files.Add(full);
+            else
+            {
+                error.WriteLine($"error VEY5130: File or directory '{path}' was not found.");
+                return 1;
+            }
+        }
+        if (files.Count == 0)
+        {
+            var root = CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+            if (root is not null)
+            {
+                var bag = new DiagnosticBag();
+                var manifest = VeyraManifest.Load(Path.Combine(root, VeyraManifest.FileName), bag);
+                if (manifest is null)
+                {
+                    PrintDiagnostics(bag, error);
+                    return 1;
+                }
+                var sourceDirectories = manifest.Sources.Count > 0 ? manifest.Sources : new List<string> { "." };
+                foreach (var relative in sourceDirectories)
+                {
+                    var directory = Path.GetFullPath(Path.Combine(root, relative));
+                    if (Directory.Exists(directory))
+                        files.AddRange(Directory.EnumerateFiles(directory, "*.vey", SearchOption.AllDirectories));
+                }
+            }
+            else
+            {
+                files.AddRange(Directory.EnumerateFiles(Directory.GetCurrentDirectory(), "*.vey", SearchOption.TopDirectoryOnly));
+            }
+        }
+        files = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).OrderBy(f => f, StringComparer.Ordinal).ToList();
+        if (files.Count == 0)
+        {
+            error.WriteLine("error VEY5131: No .vey files to format.");
+            return 1;
+        }
+
+        var unformatted = 0;
+        var formatted = 0;
+        foreach (var file in files)
+        {
+            var directory = Path.GetDirectoryName(file)!;
+            var root = CompilerPipeline.FindProjectRoot(directory);
+            var bag = new DiagnosticBag();
+            string profileName = BuiltInProfiles.DefaultName;
+            if (root is not null)
+            {
+                var manifest = VeyraManifest.Load(Path.Combine(root, VeyraManifest.FileName), bag);
+                if (manifest is null)
+                {
+                    PrintDiagnostics(bag, error);
+                    return 1;
+                }
+                profileName = manifest.Profile;
+            }
+            var registry = new ProfileRegistry(root);
+            var profile = registry.Resolve(profileName, bag);
+            if (profile is null)
+            {
+                PrintDiagnostics(bag, error);
+                return 1;
+            }
+            var original = File.ReadAllText(file);
+            var updated = new VeyraFormatter(profile).Format(original);
+            if (updated == original)
+            {
+                if (!check) { /* already formatted */ }
+                continue;
+            }
+            if (check)
+            {
+                unformatted++;
+                output.WriteLine($"would reformat {file}");
+            }
+            else
+            {
+                File.WriteAllText(file, updated);
+                formatted++;
+                output.WriteLine($"formatted {file}");
+            }
+        }
+        if (check)
+        {
+            if (unformatted > 0)
+            {
+                error.WriteLine($"error VEY5132: {unformatted} file(s) are not formatted. Run 'veyra format' to fix them.");
+                return 1;
+            }
+            output.WriteLine($"All {files.Count} file(s) are formatted.");
+            return 0;
+        }
+        output.WriteLine(formatted == 0 ? $"All {files.Count} file(s) already formatted." : $"Formatted {formatted} of {files.Count} file(s).");
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- packages
+
+    private static (string Directory, VeyraManifest Manifest)? RequireProject(TextWriter error, string? projectOption = null)
+    {
+        var root = projectOption is not null ? Path.GetFullPath(projectOption) : CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+        if (root is null)
+        {
+            error.WriteLine("error VEY5400: No veyra.toml found. Run this command inside a Veyra project.");
+            return null;
+        }
+        var bag = new DiagnosticBag();
+        var manifest = VeyraManifest.Load(Path.Combine(root, VeyraManifest.FileName), bag);
+        if (manifest is null)
+        {
+            PrintDiagnostics(bag, error);
+            return null;
+        }
+        return (root, manifest);
+    }
+
+    private static void SaveManifest(string directory, VeyraManifest manifest) =>
+        File.WriteAllText(Path.Combine(directory, VeyraManifest.FileName), manifest.ToToml());
+
+    private static int CommandAdd(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (parsed.Positional.Count == 0)
+        {
+            error.WriteLine("error VEY5410: Missing package name. Usage: veyra add <Package>[@<version>]");
+            return 2;
+        }
+        var spec = parsed.Positional[0];
+        var name = spec;
+        var version = "*";
+        var at = spec.LastIndexOf('@');
+        if (at > 0)
+        {
+            name = spec[..at];
+            version = spec[(at + 1)..];
+        }
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            error.WriteLine($"error VEY5411: Invalid package specification '{spec}'.");
+            return 1;
+        }
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, var manifest) = project;
+        manifest.Dependencies[name] = version;
+        var bag = new DiagnosticBag();
+        SaveManifest(directory, manifest);
+        PackageManager.Restore(directory, manifest, bag, update: false);
+        PrintDiagnostics(bag, error);
+        if (bag.HasErrors)
+        {
+            manifest.Dependencies.Remove(name);
+            SaveManifest(directory, manifest);
+            error.WriteLine($"error VEY5412: Package '{name}' was not added.");
+            return 1;
+        }
+        var lockFile = PackageManager.LoadLock(directory);
+        var resolved = lockFile is not null && lockFile.Packages.TryGetValue(name, out var entry) ? entry.Version : version;
+        output.WriteLine($"Added {name} {resolved} to {VeyraManifest.FileName}");
+        return 0;
+    }
+
+    private static int CommandRemove(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (parsed.Positional.Count == 0)
+        {
+            error.WriteLine("error VEY5420: Missing package name. Usage: veyra remove <Package>");
+            return 2;
+        }
+        var name = parsed.Positional[0];
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, var manifest) = project;
+        var existingKey = manifest.Dependencies.Keys.FirstOrDefault(k => k.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (existingKey is null)
+        {
+            error.WriteLine($"error VEY5421: Package '{name}' is not a dependency in {VeyraManifest.FileName}.");
+            return 1;
+        }
+        manifest.Dependencies.Remove(existingKey);
+        SaveManifest(directory, manifest);
+        var packageDirectory = Path.Combine(directory, PackageManager.PackagesDirectoryName, existingKey.ToLowerInvariant());
+        if (Directory.Exists(packageDirectory)) Directory.Delete(packageDirectory, recursive: true);
+        var bag = new DiagnosticBag();
+        if (manifest.Dependencies.Count > 0) PackageManager.Restore(directory, manifest, bag, update: false);
+        else PackageManager.SaveLock(directory, new PackageLock());
+        PrintDiagnostics(bag, error);
+        if (bag.HasErrors) return 1;
+        output.WriteLine($"Removed {existingKey} from {VeyraManifest.FileName}");
+        return 0;
+    }
+
+    private static int CommandRestore(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, var manifest) = project;
+        if (manifest.Dependencies.Count == 0)
+        {
+            output.WriteLine("No dependencies to restore.");
+            return 0;
+        }
+        var bag = new DiagnosticBag();
+        PackageManager.Restore(directory, manifest, bag, update: false);
+        PrintDiagnostics(bag, error);
+        if (bag.HasErrors) return 1;
+        var lockFile = PackageManager.LoadLock(directory);
+        output.WriteLine($"Restored {lockFile?.Packages.Count ?? 0} package(s).");
+        return 0;
+    }
+
+    private static int CommandUpdate(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, var manifest) = project;
+        if (manifest.Dependencies.Count == 0)
+        {
+            output.WriteLine("No dependencies to update.");
+            return 0;
+        }
+        var bag = new DiagnosticBag();
+        if (parsed.Positional.Count > 0)
+        {
+            var name = parsed.Positional[0];
+            var key = manifest.Dependencies.Keys.FirstOrDefault(k => k.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (key is null)
+            {
+                error.WriteLine($"error VEY5430: Package '{name}' is not a dependency in {VeyraManifest.FileName}.");
+                return 1;
+            }
+            var lockFile = PackageManager.LoadLock(directory) ?? new PackageLock();
+            lockFile.Packages.Remove(key);
+            PackageManager.SaveLock(directory, lockFile);
+            PackageManager.Restore(directory, manifest, bag, update: false);
+            PrintDiagnostics(bag, error);
+            if (bag.HasErrors) return 1;
+            var updatedLock = PackageManager.LoadLock(directory);
+            var resolved = updatedLock is not null && updatedLock.Packages.TryGetValue(key, out var entry) ? entry.Version : "?";
+            output.WriteLine($"Updated {key} to {resolved}");
+            return 0;
+        }
+        PackageManager.Restore(directory, manifest, bag, update: true);
+        PrintDiagnostics(bag, error);
+        if (bag.HasErrors) return 1;
+        var lockAfter = PackageManager.LoadLock(directory);
+        output.WriteLine($"Updated {lockAfter?.Packages.Count ?? 0} package(s).");
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- publish
+
+    private static int CommandPublish(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, var manifest) = project;
+        if (manifest.IsLibrary)
+        {
+            error.WriteLine("error VEY5440: Projects with build.target = \"library\" cannot be published as an application.");
+            return 1;
+        }
+        var result = CompileWithDiagnostics(new PipelineOptions
+        {
+            ProjectDirectory = directory,
+            TranspileOnly = true,
+            ConfigurationOverride = "Release",
+        }, error);
+        if (!result.Success) return 1;
+        var selfContained = manifest.PublishSelfContained || parsed.Has("--self-contained");
+        var runtime = parsed.Get("--runtime") ?? manifest.PublishRuntime;
+        if (parsed.Has("--self-contained=false")) selfContained = false;
+        var publishDirectory = parsed.Get("-o") ?? parsed.Get("--output");
+        var outputDirectory = Path.GetFullPath(publishDirectory ?? Path.Combine(directory, "publish"));
+        Directory.CreateDirectory(outputDirectory);
+
+        var stagingDirectory = Path.Combine(directory, "obj", "publish", result.AssemblyName);
+        if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
+        Directory.CreateDirectory(stagingDirectory);
+        File.WriteAllText(Path.Combine(stagingDirectory, "Program.cs"), result.GeneratedSource);
+
+        var runtimeAssembly = CompilerPipeline.RuntimeAssemblyPath;
+        var references = new StringBuilder();
+        references.AppendLine($"    <Reference Include=\"Veyra.Runtime\"><HintPath>{SecurityElement.Escape(runtimeAssembly)}</HintPath></Reference>");
+        foreach (var reference in result.References)
+        {
+            var name = Path.GetFileNameWithoutExtension(reference);
+            references.AppendLine($"    <Reference Include=\"{SecurityElement.Escape(name)}\"><HintPath>{SecurityElement.Escape(reference)}</HintPath></Reference>");
+        }
+        var projectFile = Path.Combine(stagingDirectory, result.AssemblyName + ".csproj");
+        var projectXml =
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +
+            "  <PropertyGroup>\n" +
+            "    <OutputType>Exe</OutputType>\n" +
+            $"    <TargetFramework>{manifest.TargetFramework}</TargetFramework>\n" +
+            $"    <AssemblyName>{SecurityElement.Escape(result.AssemblyName)}</AssemblyName>\n" +
+            "    <Nullable>disable</Nullable>\n" +
+            "    <ImplicitUsings>disable</ImplicitUsings>\n" +
+            "    <LangVersion>latest</LangVersion>\n" +
+            "    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n" +
+            "    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n" +
+            "    <InvariantGlobalization>true</InvariantGlobalization>\n" +
+            "    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>\n" +
+            "    <NoWarn>CS0168;CS0219;CS0414;CS0649;CS1998;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS0162</NoWarn>\n" +
+            "  </PropertyGroup>\n" +
+            "  <ItemGroup>\n" +
+            "    <Compile Include=\"Program.cs\" />\n" +
+            references +
+            "  </ItemGroup>\n" +
+            "</Project>\n";
+        File.WriteAllText(projectFile, projectXml);
+
+        var host = DotNetManager.ResolveDotNetHost(directory);
+        var startInfo = new ProcessStartInfo(host)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = stagingDirectory,
+        };
+        startInfo.ArgumentList.Add("publish");
+        startInfo.ArgumentList.Add(projectFile);
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("Release");
+        startInfo.ArgumentList.Add("-o");
+        startInfo.ArgumentList.Add(outputDirectory);
+        if (!string.IsNullOrWhiteSpace(runtime))
+        {
+            startInfo.ArgumentList.Add("-r");
+            startInfo.ArgumentList.Add(runtime!);
+        }
+        startInfo.ArgumentList.Add("--self-contained");
+        startInfo.ArgumentList.Add(selfContained ? "true" : "false");
+        output.WriteLine($"Publishing {result.AssemblyName}...");
+        try
+        {
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                error.WriteLine($"error VEY5441: Cannot start '{host}'.");
+                return 1;
+            }
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                error.WriteLine($"error VEY5441: dotnet publish failed (exit code {process.ExitCode}).");
+                if (!string.IsNullOrWhiteSpace(stderr)) error.WriteLine(stderr.Trim());
+                if (!string.IsNullOrWhiteSpace(stdout)) error.WriteLine(stdout.Trim());
+                return 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            error.WriteLine($"error VEY5441: Cannot run dotnet publish: {ex.Message}");
+            return 1;
+        }
+        output.WriteLine($"Published {result.AssemblyName} to {outputDirectory}");
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- setup
+
+    private static int CommandSetup(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args.Length == 0)
+        {
+            error.WriteLine("error VEY5140: Missing editor. Usage: veyra setup vscode | veyra setup zed");
+            return 2;
+        }
+        var parsed = ParseArgs(args);
+        return ProjectSetup.SetupEditor(parsed.Positional[0], output, error);
+    }
+
+    // ---------------------------------------------------------------- profiles
+
+    private static int CommandProfile(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args.Length == 0)
+        {
+            error.WriteLine("error VEY4300: Missing profile subcommand. Use list, install, create or use.");
+            return 2;
+        }
+        var sub = args[0];
+        var rest = args[1..];
+        var parsed = ParseArgs(rest);
+        switch (sub)
+        {
+            case "list":
+            {
+                var root = ProjectOption(parsed) is { } explicitDir ? Path.GetFullPath(explicitDir) : CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+                var registry = new ProfileRegistry(root);
+                var invalid = false;
+                foreach (var diagnostic in registry.LoadDiagnostics)
+                {
+                    error.WriteLine(diagnostic.Format());
+                    if (diagnostic.Severity == DiagnosticSeverity.Error) invalid = true;
+                }
+                output.WriteLine($"{"Name",-14} {"Base",-10} {"Style",-8} {"Built-in",-9} Source");
+                foreach (var info in registry.ListProfiles())
+                {
+                    if (info.IsBuiltIn) output.WriteLine($"{info.Name,-14} {info.BaseName,-10} {info.BlockStyle.ToString().ToLowerInvariant(),-8} {"yes",-9} {info.SourcePath ?? "(built in)"}");
+                    else output.WriteLine($"{info.Name,-14} {info.BaseName,-10} {info.BlockStyle.ToString().ToLowerInvariant(),-8} {"no",-9} {info.SourcePath ?? "(installed)"}");
+                }
+                if (invalid) error.WriteLine("error VEY4306: One or more profile files are invalid. Fix the diagnostics above.");
+                return invalid ? 1 : 0;
+            }
+            case "install":
+            {
+                if (parsed.Positional.Count == 0)
+                {
+                    error.WriteLine("error VEY4301: Missing profile name or path. Usage: veyra profile install <name|path.langdef>");
+                    return 2;
+                }
+                var argument = parsed.Positional[0];
+                var root = CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+                var targetDirectory = root is not null ? Path.Combine(root, "profiles") : ProfileRegistry.DefaultUserProfileDirectory;
+                var registry = new ProfileRegistry(root);
+                var bag = new DiagnosticBag();
+                if (argument.EndsWith(".langdef", StringComparison.OrdinalIgnoreCase) || File.Exists(argument))
+                {
+                    var full = Path.GetFullPath(argument);
+                    if (!File.Exists(full))
+                    {
+                        error.WriteLine($"error VEY4302: Profile file '{argument}' was not found.");
+                        return 1;
+                    }
+                    var parsedFile = LangdefParser.ParseFile(full);
+                    foreach (var d in parsedFile.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error))
+                        bag.Add(d);
+                    if (bag.HasErrors)
+                    {
+                        PrintDiagnostics(bag, error);
+                        return 1;
+                    }
+                    var forbidden = parsedFile.Profiles.FirstOrDefault(p => p.Name.Equals(BuiltInProfiles.DefaultName, StringComparison.OrdinalIgnoreCase));
+                    if (forbidden is not null)
+                    {
+                        error.WriteLine("error VEY4211: The built-in 'Default' profile cannot be installed or overridden.");
+                        return 1;
+                    }
+                    Directory.CreateDirectory(targetDirectory);
+                    var destination = Path.Combine(targetDirectory, Path.GetFileName(full));
+                    if (!string.Equals(Path.GetFullPath(destination), full, StringComparison.OrdinalIgnoreCase))
+                        File.Copy(full, destination, overwrite: true);
+                    var names = string.Join(", ", parsedFile.Profiles.Select(p => p.Name));
+                    output.WriteLine($"Installed profile ({names}) to {destination}");
+                    output.WriteLine("The active profile was not changed. Run 'veyra profile use <name>' to select it.");
+                    return 0;
+                }
+                var installedPath = registry.InstallBuiltIn(argument, targetDirectory, bag);
+                if (installedPath is null)
+                {
+                    PrintDiagnostics(bag, error);
+                    return 1;
+                }
+                output.WriteLine($"Installed built-in profile '{argument}' to {installedPath}");
+                output.WriteLine("The active profile was not changed. Run 'veyra profile use <name>' to select it.");
+                return 0;
+            }
+            case "create":
+            {
+                if (parsed.Positional.Count == 0)
+                {
+                    error.WriteLine("error VEY4303: Missing profile name. Usage: veyra profile create <name> [--extends <base>]");
+                    return 2;
+                }
+                var name = parsed.Positional[0];
+                var baseName = parsed.Get("--extends") ?? BuiltInProfiles.DefaultName;
+                var root = CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
+                var targetDirectory = root is not null ? Path.Combine(root, "profiles") : ProfileRegistry.DefaultUserProfileDirectory;
+                var registry = new ProfileRegistry(root);
+                var bag = new DiagnosticBag();
+                var path = registry.CreateProfile(name, targetDirectory, baseName, bag);
+                if (path is null)
+                {
+                    PrintDiagnostics(bag, error);
+                    return 1;
+                }
+                output.WriteLine($"Created profile '{name}' (extends '{baseName}') at {path}");
+                output.WriteLine("The active profile was not changed. Run 'veyra profile use <name>' to select it.");
+                return 0;
+            }
+            case "use":
+            {
+                if (parsed.Positional.Count == 0)
+                {
+                    error.WriteLine("error VEY4304: Missing profile name. Usage: veyra profile use <name>");
+                    return 2;
+                }
+                if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+                (var directory, var manifest) = project;
+                var registry = new ProfileRegistry(directory);
+                var bag = new DiagnosticBag();
+                var profile = registry.Resolve(parsed.Positional[0], bag);
+                if (profile is null)
+                {
+                    PrintDiagnostics(bag, error);
+                    return 1;
+                }
+                manifest.Profile = profile.Name;
+                SaveManifest(directory, manifest);
+                output.WriteLine($"Active profile set to '{profile.Name}' in {VeyraManifest.FileName}");
+                return 0;
+            }
+            default:
+                error.WriteLine($"error VEY4305: Unknown profile subcommand '{sub}'. Use list, install, create or use.");
+                return 2;
+        }
+    }
+
+    // ---------------------------------------------------------------- dotnet manager
+
+    private static int CommandDotNet(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args.Length == 0)
+        {
+            error.WriteLine("error VEY5520: Missing dotnet subcommand. Use install, path, bin, remove, list, info, use or detect.");
+            return 2;
+        }
+        var sub = args[0];
+        var parsed = ParseArgs(args[1..]);
+        switch (sub)
+        {
+            case "install":
+                return DotNetManager.Install(parsed.Positional.FirstOrDefault(), output);
+            case "path":
+                return DotNetManager.SetManagedRoot(parsed.Positional.FirstOrDefault(), output);
+            case "bin":
+                return DotNetManager.RegisterBinary(parsed.Get("--file"), parsed.Get("--folder"), output);
+            case "remove":
+                return DotNetManager.Remove(parsed.Positional.FirstOrDefault(), output);
+            case "list":
+                return DotNetManager.List(output);
+            case "info":
+                return DotNetManager.Info(output, ProjectOption(parsed));
+            case "use":
+                return DotNetManager.Use(parsed.Positional.FirstOrDefault(), output, ProjectOption(parsed));
+            case "detect":
+                return DotNetManager.Detect(output);
+            default:
+                error.WriteLine($"error VEY5521: Unknown dotnet subcommand '{sub}'. Use install, path, bin, remove, list, info, use or detect.");
+                return 2;
+        }
+    }
+
+    // ---------------------------------------------------------------- help
+
+    private static void PrintCommandHelp(string command, TextWriter output)
+    {
+        var text = command switch
+        {
+            "new" => "Usage: veyra new <name> [--profile <profile>]\nCreates a new Veyra project in ./<name>.",
+            "init" => "Usage: veyra init [--profile <profile>]\nInitializes a Veyra project in the current directory.",
+            "run" => "Usage: veyra run [file.vey] [--project <dir>] [--profile <profile>] [-- args...]\nBuilds and runs the project or a single file.",
+            "build" => "Usage: veyra build [file.vey] [--release] [--project <dir>] [--profile <profile>]\nCompiles to build/<configuration>/<name>.dll.",
+            "check" => "Usage: veyra check [file.vey] [--project <dir>] [--profile <profile>]\nRuns lexer, parser and semantic analysis without code generation.",
+            "clean" => "Usage: veyra clean\nRemoves build/ and obj/ outputs.",
+            "transpile" => "Usage: veyra transpile [file.vey] [-o <file.cs|dir>]\nPrints or writes the generated C# source.",
+            "format" => "Usage: veyra format [files|dirs...] [--check]\nFormats Veyra source with the active language profile.",
+            "add" => "Usage: veyra add <Package>[@<version>]\nAdds a package dependency and restores it.",
+            "remove" => "Usage: veyra remove <Package>\nRemoves a package dependency.",
+            "restore" => "Usage: veyra restore\nRestores all package dependencies from veyra.toml.",
+            "update" => "Usage: veyra update [Package]\nUpdates one or all package dependencies to the newest matching version.",
+            "publish" => "Usage: veyra publish [--runtime <rid>] [--self-contained] [-o <dir>]\nPublishes with dotnet publish.",
+            "setup" => "Usage: veyra setup vscode|zed\nWrites editor configuration for Veyra projects.",
+            "profile" => "Usage: veyra profile list|install <name|path>|create <name> [--extends <base>]|use <name>",
+            "dotnet" => "Usage: veyra dotnet install [version] | path [dir] | bin --file <path>|--folder <dir> | remove [version] | list | info | use <version> | detect",
+            _ => "Unknown command.",
+        };
+        output.WriteLine(text);
+    }
+
+    private static void PrintHelp(TextWriter output)
+    {
+        output.WriteLine("Veyra programming language toolchain");
+        output.WriteLine();
+        output.WriteLine("Usage: veyra <command> [options]");
+        output.WriteLine();
+        output.WriteLine("Project commands:");
+        output.WriteLine("  new <name> [--profile <p>]   Create a new project");
+        output.WriteLine("  init [--profile <p>]         Initialize a project in the current directory");
+        output.WriteLine("  run [file.vey] [-- args]     Build and run the project or a file");
+        output.WriteLine("  build [--release]            Compile the project");
+        output.WriteLine("  check                        Run semantic checks only");
+        output.WriteLine("  clean                        Remove build outputs");
+        output.WriteLine("  transpile [-o <path>]        Print or write the generated C#");
+        output.WriteLine("  format [--check]             Format source files");
+        output.WriteLine("  publish [--runtime <rid>]    Publish with dotnet publish");
+        output.WriteLine("  setup vscode|zed             Write editor configuration");
+        output.WriteLine();
+        output.WriteLine("Package commands:");
+        output.WriteLine("  add <Pkg[@ver]>              Add and restore a dependency");
+        output.WriteLine("  remove <Pkg>                 Remove a dependency");
+        output.WriteLine("  restore                      Restore dependencies");
+        output.WriteLine("  update [Pkg]                 Update dependencies");
+        output.WriteLine();
+        output.WriteLine("Language profiles:");
+        output.WriteLine("  profile list                 List profiles");
+        output.WriteLine("  profile install <name|path>  Install a profile (does not select it)");
+        output.WriteLine("  profile create <name> [--extends <base>]");
+        output.WriteLine("  profile use <name>           Select the project profile");
+        output.WriteLine();
+        output.WriteLine(".NET SDK management:");
+        output.WriteLine("  dotnet install [version]     Install a managed .NET SDK");
+        output.WriteLine("  dotnet path [dir]            Show or set the managed SDK directory");
+        output.WriteLine("  dotnet bin --file <path> | --folder <dir>");
+        output.WriteLine("  dotnet remove [version]      Remove managed SDKs (never external ones)");
+        output.WriteLine("  dotnet list | info | detect");
+        output.WriteLine("  dotnet use <version>         Pin an SDK in global.json");
+        output.WriteLine();
+        output.WriteLine("  --version                    Show the version");
+        output.WriteLine("  help <command>               Show command help");
+    }
+}

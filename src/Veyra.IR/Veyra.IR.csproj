@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Veyra.IR</RootNamespace>
+    <AssemblyName>Veyra.IR</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Veyra.Core\Veyra.Core.csproj" />
+    <ProjectReference Include="..\Veyra.Semantics\Veyra.Semantics.csproj" />
+    <ProjectReference Include="..\Veyra.Interop\Veyra.Interop.csproj" />
+  </ItemGroup>
+</Project>

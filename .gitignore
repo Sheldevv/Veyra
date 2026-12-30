@@ -1,0 +1,7 @@
+# Build output
+bin/
+obj/
+
+# Veyra project artifacts
+.veyra/
+*.vyr

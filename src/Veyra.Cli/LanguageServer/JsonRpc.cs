@@ -5,6 +5,13 @@ using System.Text.Json.Serialization;
 
 namespace Veyra.LanguageServer;
 
+/// <summary>A JSON-RPC protocol error that should be returned as an error response.</summary>
+public sealed class JsonRpcException : Exception
+{
+    public int Code { get; }
+    public JsonRpcException(int code, string message) : base(message) => Code = code;
+}
+
 /// <summary>Minimal JSON-RPC 2.0 transport using the LSP base-protocol framing (Content-Length headers).</summary>
 public sealed class JsonRpcConnection
 {
@@ -38,7 +45,7 @@ public sealed class JsonRpcConnection
             if (line is null) return null;
         }
         if (!headers.TryGetValue("Content-Length", out var lengthText) || !int.TryParse(lengthText, out var length) || length < 0)
-            return null;
+            throw new JsonRpcException(-32700, "Parse error: missing or invalid Content-Length header.");
         var buffer = new byte[length];
         var read = 0;
         while (read < length)
@@ -49,11 +56,13 @@ public sealed class JsonRpcConnection
         }
         try
         {
-            return JsonNode.Parse(buffer) as JsonObject;
+            var node = JsonNode.Parse(buffer);
+            if (node is JsonObject obj) return obj;
+            throw new JsonRpcException(-32600, "Invalid Request: message must be a JSON object.");
         }
         catch (JsonException)
         {
-            return null;
+            throw new JsonRpcException(-32700, "Parse error: invalid JSON payload.");
         }
     }
 

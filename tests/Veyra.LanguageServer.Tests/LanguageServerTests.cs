@@ -469,7 +469,7 @@ public class LanguageServerTests
             var (workspace, features) = Open((utilPath, utilText), (mainPath, mainText));
             workspace.Open(new Uri(utilPath).AbsoluteUri, utilPath, utilText, 1);
             workspace.Open(new Uri(mainPath).AbsoluteUri, mainPath, mainText, 1);
-            Assert.Empty(features.DiagnosticsFor(mainPath).Where(d => JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1));
+            Assert.DoesNotContain(features.DiagnosticsFor(mainPath), d => JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1);
 
             // Breaking the imported function's signature surfaces an error in main.vey.
             var broken = "public fn helper(x: int, y: int) -> int {\n    return x + y\n}\n";
@@ -493,7 +493,7 @@ public class LanguageServerTests
         private int _nextId;
         public readonly List<JsonObject> Notifications = new();
 
-        public RpcClient(string serverDll)
+        public RpcClient(string serverDll, params string[] arguments)
         {
             var host = DotNetManager.ResolveDotNetHost(null);
             var startInfo = new ProcessStartInfo(host)
@@ -504,10 +504,30 @@ public class LanguageServerTests
                 RedirectStandardError = true,
             };
             startInfo.ArgumentList.Add(serverDll);
-            startInfo.ArgumentList.Add("--stdio");
+            if (arguments.Length == 0) startInfo.ArgumentList.Add("--stdio");
+            else foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
             _process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the language server.");
             _stream = _process.StandardOutput.BaseStream;
             _ = Task.Run(() => { try { _process.StandardError.ReadToEnd(); } catch { } });
+        }
+
+        public void SendRaw(string payload)
+        {
+            var bytes = Encoding.UTF8.GetBytes(payload);
+            var header = Encoding.ASCII.GetBytes($"Content-Length: {bytes.Length}\r\n\r\n");
+            lock (_lock)
+            {
+                var stdin = _process.StandardInput.BaseStream;
+                stdin.Write(header, 0, header.Length);
+                stdin.Write(bytes, 0, bytes.Length);
+                stdin.Flush();
+            }
+        }
+
+        public int WaitForExit(int timeoutMs = 8000)
+        {
+            if (!_process.WaitForExit(timeoutMs)) throw new TimeoutException("Language server did not exit.");
+            return _process.ExitCode;
         }
 
         public void Send(JsonObject message)
@@ -600,7 +620,7 @@ public class LanguageServerTests
                         return n;
                     }
                 }
-                var incoming = Read(500);
+                var incoming = Read(2000);
                 if (incoming is not null)
                 {
                     lock (Notifications) Notifications.Add(incoming);
@@ -614,6 +634,22 @@ public class LanguageServerTests
             try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); } catch { }
             _process.Dispose();
         }
+    }
+
+    private static string LocateCliDll()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Veyra.sln")))
+            {
+                var configuration = AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug";
+                var candidate = Path.Combine(directory.FullName, "src", "Veyra.Cli", "bin", configuration, "net10.0", "veyra.dll");
+                if (File.Exists(candidate)) return candidate;
+            }
+            directory = directory.Parent;
+        }
+        throw new FileNotFoundException("veyra.dll was not found. Build src/Veyra.Cli first.");
     }
 
     private static string LocateServerDll()
@@ -782,6 +818,91 @@ public class LanguageServerTests
             Assert.Empty(closed!["params"]!["diagnostics"]!.AsArray());
             client.Request("shutdown", null);
             client.Notify("exit", null);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void StandaloneVeyraLspCommandUsesSharedServerAndProtocol()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text = "namespace Demo {\n    public fn hi() -> string { return \"hi\" }\n}\nusing Demo\nusing std.math\nfn main() {\n    print(hi())\n    print(clamp(2, 0, 1))\n}\nmain()\n";
+            File.WriteAllText(path, text);
+            var uri = new Uri(path).AbsoluteUri;
+            using var client = new RpcClient(LocateCliDll(), "lsp", "--stdio");
+
+            // Malformed JSON must return a JSON-RPC parse error and keep the server alive.
+            client.SendRaw("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"");
+            var parseError = client.Read(8000);
+            Assert.NotNull(parseError);
+            Assert.Equal(-32700, parseError!["error"]!["code"]!.GetValue<int>());
+
+            var init = client.Request("initialize", new JsonObject
+            {
+                ["processId"] = null,
+                ["rootUri"] = new Uri(root).AbsoluteUri,
+                ["capabilities"] = new JsonObject(),
+            });
+            Assert.Equal("Veyra Language Server", init["result"]!["serverInfo"]!["name"]!.GetValue<string>());
+            Assert.Equal(Veyra.Cli.Program.Version, init["result"]!["serverInfo"]!["version"]!.GetValue<string>());
+            client.Notify("initialized", new JsonObject());
+            client.Notify("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject
+                {
+                    ["uri"] = uri,
+                    ["languageId"] = "veyra",
+                    ["version"] = 1,
+                    ["text"] = text,
+                },
+            });
+            var diagnostics = client.WaitForNotification("textDocument/publishDiagnostics", "main.vey");
+            Assert.NotNull(diagnostics);
+            Assert.Empty(diagnostics!["params"]!["diagnostics"]!.AsArray());
+
+            // Completion integrates using directives: namespace and standard module suggestions.
+            var completion = client.Request("textDocument/completion", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = uri },
+                ["position"] = new JsonObject { ["line"] = 3, ["character"] = 6 },
+            });
+            var labels = completion["result"]!["items"]!.AsArray().Select(i => i!["label"]!.GetValue<string>()).ToList();
+            Assert.Contains("std.math", labels);
+            Assert.Contains("Demo", labels);
+
+            var unknown = client.Request("veyra/unknown", new JsonObject());
+            Assert.Equal(-32601, unknown["error"]!["code"]!.GetValue<int>());
+
+            var shutdown = client.Request("shutdown", null);
+            Assert.True(shutdown.ContainsKey("result"));
+            client.Notify("exit", null);
+            Assert.Equal(0, client.WaitForExit());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void LspReportsUsingDiagnosticsAndCompletionsFromModules()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text = "namespace Alpha {\n    public fn greet() -> string { return \"a\" }\n}\nnamespace Beta {\n    public fn greet() -> string { return \"b\" }\n}\nusing Alpha\nusing Beta\nusing std.math\nfn main() {\n    print(greet())\n    print(sqrt(9.0))\n}\nmain()\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            var diagnostics = features.DiagnosticsFor(path);
+            var diagnostic = Assert.Single(diagnostics, d => JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["code"]?.GetValue<string>() == "VEY3120");
+            var node = JsonSerializer.SerializeToNode(diagnostic, JsonRpcConnection.JsonOptions)!;
+            Assert.Contains("ambiguous", node["message"]!.GetValue<string>());
+
+            var completionOffset = text.IndexOf("    print(greet())", StringComparison.Ordinal);
+            var labels = Labels(features.Complete(path, completionOffset));
+            Assert.Contains("sqrt", labels);
+            Assert.Contains("pi", labels);
         }
         finally { Directory.Delete(root, true); }
     }

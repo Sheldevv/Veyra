@@ -68,6 +68,7 @@ public static class Program
             "setup" => CommandSetup(rest, output, error),
             "profile" => CommandProfile(rest, output, error),
             "dotnet" => CommandDotNet(rest, output, error),
+            "lsp" => CommandLsp(rest, output, error),
             _ => UnknownCommand(command, output, error),
         };
     }
@@ -991,6 +992,45 @@ public static class Program
         }
     }
 
+    // ---------------------------------------------------------------- language server
+
+    public static int CommandLsp(string[] args, TextWriter output, TextWriter error)
+    {
+        foreach (var arg in args)
+        {
+            if (arg is "--help" or "-h" or "help")
+            {
+                output.WriteLine("Usage: veyra lsp [--stdio]");
+                output.WriteLine("Runs the Veyra language server over stdin/stdout using the Language Server Protocol.");
+                output.WriteLine("Protocol messages are written to stdout only; logs and diagnostics go to stderr.");
+                return 0;
+            }
+            if (arg is "--version" or "-V")
+            {
+                output.WriteLine($"Veyra Language Server {Version}");
+                return 0;
+            }
+        }
+        foreach (var arg in args)
+        {
+            if (arg != "--stdio")
+            {
+                error.WriteLine($"error VEY5011: Unknown lsp option '{arg}'. Usage: veyra lsp [--stdio]");
+                return 2;
+            }
+        }
+        try
+        {
+            var server = new Veyra.LanguageServer.LspServer(Console.OpenStandardInput(), Console.OpenStandardOutput(), error);
+            return server.RunAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            error.WriteLine($"error VEY5010: Language server failed to start: {ex.Message}");
+            return 1;
+        }
+    }
+
     // ---------------------------------------------------------------- help
 
     private static void PrintCommandHelp(string command, TextWriter output)
@@ -1013,6 +1053,7 @@ public static class Program
             "setup" => "Usage: veyra setup vscode|zed\nWrites editor configuration for Veyra projects.",
             "profile" => "Usage: veyra profile list|install <name|path>|create <name> [--extends <base>]|use <name>",
             "dotnet" => "Usage: veyra dotnet install [version] | path [dir] | bin --file <path>|--folder <dir> | remove [version] | list | info | use <version> | detect",
+            "lsp" => "Usage: veyra lsp [--stdio]\nStarts the Veyra language server over stdin/stdout using the Language Server Protocol. Logs and diagnostics go to stderr.",
             _ => "Unknown command.",
         };
         output.WriteLine(text);
@@ -1036,6 +1077,7 @@ public static class Program
         output.WriteLine("  publish [--runtime <rid>|all] Publish for one runtime or all six supported runtimes");
         output.WriteLine("  publish --single-file        Publish one executable with assets and native libraries bundled");
         output.WriteLine("  setup vscode|zed             Write editor configuration");
+        output.WriteLine("  lsp [--stdio]                Start the standalone language server (LSP over stdio)");
         output.WriteLine();
         output.WriteLine("Package commands:");
         output.WriteLine("  add <Pkg[@ver]>              Add and restore a dependency");

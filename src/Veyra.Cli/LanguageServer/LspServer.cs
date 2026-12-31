@@ -12,7 +12,9 @@ public sealed class LspServer
     private readonly LanguageFeatures _features;
     private readonly object _diagnosticsLock = new();
     private readonly Dictionary<string, CancellationTokenSource> _pendingDiagnostics = new(StringComparer.Ordinal);
-    private readonly string _rootPath = "";
+    private readonly object _requestLock = new();
+    private readonly Dictionary<string, CancellationTokenSource> _pendingRequests = new(StringComparer.Ordinal);
+    private bool _initializeReceived;
     private bool _shutdownRequested;
 
     public LspServer(Stream input, Stream output, TextWriter? log = null)
@@ -45,19 +47,32 @@ public sealed class LspServer
             {
                 break;
             }
+            catch (JsonRpcException ex)
+            {
+                _rpc.RespondError(null, ex.Code, ex.Message);
+                continue;
+            }
             catch (IOException)
             {
                 break;
             }
             if (message is null) break;
-            var method = message["method"]?.GetValue<string>();
+            var hasMethod = message.TryGetPropertyValue("method", out var methodNode);
             var hasId = message.TryGetPropertyValue("id", out var idNode);
-            var @params = message["params"] as JsonObject;
-            if (method is null)
+            if (!hasMethod)
             {
-                // A response to a server-initiated request (none are sent yet).
+                // A response to a server-initiated request (none are sent currently) or an invalid request.
+                if (hasId) _rpc.RespondError(idNode, -32600, "Invalid Request: missing method.");
                 continue;
             }
+            string? method = null;
+            if (methodNode is JsonValue methodValue && methodValue.TryGetValue<string>(out var parsedMethod)) method = parsedMethod;
+            if (method is null)
+            {
+                if (hasId) _rpc.RespondError(idNode, -32600, "Invalid Request: method must be a string.");
+                continue;
+            }
+            var @params = message["params"] as JsonObject;
             if (!hasId)
             {
                 try
@@ -71,29 +86,105 @@ public sealed class LspServer
                 }
                 continue;
             }
-            try
+            if (method == "shutdown")
             {
-                var result = await HandleRequestAsync(method, @params).ConfigureAwait(false);
-                _rpc.Respond(idNode, result);
+                if (!_initializeReceived)
+                {
+                    _rpc.RespondError(idNode, -32002, "Server has not been initialized.");
+                    continue;
+                }
+                if (_shutdownRequested)
+                {
+                    _rpc.RespondError(idNode, -32600, "Invalid Request: server is already shutting down.");
+                    continue;
+                }
+                _shutdownRequested = true;
+                _rpc.Respond(idNode, null);
+                continue;
             }
-            catch (Exception ex)
+            if (method == "initialize")
             {
-                Log(_log, $"request {method} failed: {ex}");
-                _rpc.RespondError(idNode, -32603, ex.Message);
+                if (_initializeReceived)
+                {
+                    _rpc.RespondError(idNode, -32600, "Invalid Request: server has already been initialized.");
+                    continue;
+                }
+                try
+                {
+                    var result = await HandleRequestAsync(method, @params, cancellationToken).ConfigureAwait(false);
+                    _initializeReceived = true;
+                    _rpc.Respond(idNode, result);
+                }
+                catch (JsonRpcException ex)
+                {
+                    _rpc.RespondError(idNode, ex.Code, ex.Message);
+                }
+                catch (Exception ex)
+                {
+                    Log(_log, $"initialize failed: {ex}");
+                    _rpc.RespondError(idNode, -32603, ex.Message);
+                }
+                continue;
             }
+            if (!_initializeReceived)
+            {
+                _rpc.RespondError(idNode, -32002, "Server has not been initialized.");
+                continue;
+            }
+            if (_shutdownRequested)
+            {
+                _rpc.RespondError(idNode, -32600, "Invalid Request: server is shutting down.");
+                continue;
+            }
+            var idKey = idNode?.ToJsonString() ?? "null";
+            var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lock (_requestLock) _pendingRequests[idKey] = requestCts;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await HandleRequestAsync(method, @params, requestCts.Token).ConfigureAwait(false);
+                    if (requestCts.IsCancellationRequested)
+                        _rpc.RespondError(idNode, -32800, "Request cancelled.");
+                    else
+                        _rpc.Respond(idNode, result);
+                }
+                catch (OperationCanceledException)
+                {
+                    _rpc.RespondError(idNode, -32800, "Request cancelled.");
+                }
+                catch (JsonRpcException ex)
+                {
+                    _rpc.RespondError(idNode, ex.Code, ex.Message);
+                }
+                catch (Exception ex)
+                {
+                    Log(_log, $"request {method} failed: {ex}");
+                    _rpc.RespondError(idNode, -32603, ex.Message);
+                }
+                finally
+                {
+                    lock (_requestLock)
+                    {
+                        if (_pendingRequests.TryGetValue(idKey, out var existing) && ReferenceEquals(existing, requestCts))
+                            _pendingRequests.Remove(idKey);
+                    }
+                    requestCts.Dispose();
+                }
+            }, CancellationToken.None);
         }
-        return _shutdownRequested ? 0 : 0;
+        return _shutdownRequested ? 0 : 1;
     }
 
     private bool HandleNotification(string method, JsonObject? @params)
     {
+        if (method == "exit") return true;
+        if (!_initializeReceived || _shutdownRequested) return false;
         switch (method)
         {
             case "initialized":
                 PublishAllOpenDiagnostics();
                 break;
-            case "exit":
-                return true;
             case "textDocument/didOpen":
             {
                 var doc = @params?["textDocument"] as JsonObject;
@@ -155,22 +246,60 @@ public sealed class LspServer
                 break;
             }
             case "$/cancelRequest":
+                CancelRequest(@params?["id"]);
+                break;
             case "$/setTrace":
+            {
+                var traceValue = @params?["value"]?.GetValue<string>() ?? "off";
+                Log(_log, "trace=" + traceValue);
+                break;
+            }
             case "workspace/didChangeConfiguration":
+                _workspace.Invalidate();
+                ScheduleDiagnosticsAll();
+                break;
             case "workspace/didChangeWatchedFiles":
+                _workspace.Invalidate();
+                ScheduleDiagnosticsAll();
                 break;
         }
         return false;
     }
 
-    private async Task<object?> HandleRequestAsync(string method, JsonObject? @params)
+    private void CancelRequest(JsonNode? idNode)
     {
+        if (idNode is null) return;
+        var key = idNode.ToJsonString();
+        CancellationTokenSource? pending = null;
+        lock (_requestLock)
+        {
+            _pendingRequests.TryGetValue(key, out pending);
+        }
+        if (pending is null) return;
+        try { pending.Cancel(); } catch { /* the request may already have completed */ }
+    }
+
+    private async Task<object?> HandleRequestAsync(string method, JsonObject? @params, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         switch (method)
         {
             case "initialize":
             {
                 var root = @params?["rootUri"]?.GetValue<string>() ?? @params?["rootPath"]?.GetValue<string>();
-                Log(_log, $"initialize root={root}");
+                if (string.IsNullOrEmpty(root) && @params?["workspaceFolders"] is JsonArray folders && folders.Count > 0)
+                    root = folders[0]?["uri"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(root))
+                {
+                    var rootPath = root!.StartsWith("file://", StringComparison.OrdinalIgnoreCase) ? UriToPath(root) : root;
+                    _workspace.SetWorkspaceRoot(rootPath);
+                    Log(_log, $"initialize root={rootPath}");
+                }
+                else
+                {
+                    _workspace.SetWorkspaceRoot(Directory.GetCurrentDirectory());
+                    Log(_log, "initialize root=<current directory>");
+                }
                 return new
                 {
                     capabilities = new
@@ -192,7 +321,7 @@ public sealed class LspServer
                             range = true,
                         },
                     },
-                    serverInfo = new { name = "Veyra Language Server", version = "1.0.0" },
+                    serverInfo = new { name = "Veyra Language Server", version = Veyra.Cli.Program.Version },
                 };
             }
             case "shutdown":
@@ -242,7 +371,7 @@ public sealed class LspServer
                 return _features.SemanticTokensRange(path, range.Start, range.End);
             }
             default:
-                throw new InvalidOperationException($"Unknown request method '{method}'.");
+                throw new JsonRpcException(-32601, $"Method not found: '{method}'.");
         }
     }
 

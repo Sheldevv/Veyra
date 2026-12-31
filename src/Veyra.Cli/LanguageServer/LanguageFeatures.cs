@@ -32,9 +32,63 @@ public sealed class LanguageFeatures
     private static readonly string[] Keywords =
     {
         "public", "private", "internal", "static", "const", "fn", "class", "struct", "enum", "extends", "override",
-        "namespace", "import", "as", "if", "else", "while", "for", "in", "loop", "break", "continue", "switch",
+        "namespace", "import", "using", "as", "if", "else", "while", "for", "in", "loop", "break", "continue", "switch",
         "case", "default", "match", "try", "catch", "finally", "throw", "new", "self", "super", "return", "true",
         "false", "null",
+    };
+
+    private static readonly string[] KnownDotNetNamespaces =
+    {
+        "System", "System.IO", "System.Collections.Generic", "System.Linq", "System.Text", "System.Text.Json",
+        "System.Numerics", "System.Threading", "System.Threading.Tasks", "System.Diagnostics", "System.Globalization",
+    };
+
+    /// <summary>Veyra-facing member names for each standard library module, used for completion.</summary>
+    private static readonly Dictionary<string, string[]> StdModuleSymbols = new(StringComparer.Ordinal)
+    {
+        ["io"] = new[]
+        {
+            "readText", "writeText", "appendText", "readLines", "writeLines", "appendLines", "readBytes", "writeBytes",
+            "appendBytes", "exists", "isFile", "isDirectory", "deleteFile", "deleteDirectory", "createDirectory",
+            "listFiles", "listDirectory", "copyFile", "moveFile", "copyDirectory", "moveDirectory", "copyStream",
+            "openRead", "openWrite", "openAppend", "combine", "getFileName", "getFileNameWithoutExtension",
+            "getDirectoryName", "getExtension", "getFullPath", "currentDirectory", "setCurrentDirectory",
+        },
+        ["text"] = new[]
+        {
+            "trim", "trimStart", "trimEnd", "split", "splitWhitespace", "join", "startsWith", "endsWith", "contains",
+            "replace", "indexOf", "lastIndexOf", "substring", "toUpper", "toLower", "capitalize", "repeat", "padLeft",
+            "padRight", "format", "parseInt", "parseLong", "parseFloat", "tryParseInt", "tryParseFloat", "isDigit",
+            "isLetter", "isWhitespace", "reverse",
+        },
+        ["collections"] = new[]
+        {
+            "range", "sort", "reverse", "distinct", "concat", "keys", "values", "union", "intersect", "except", "hasKey",
+            "getOrDefault", "count", "stack", "stackPush", "stackPop", "stackPeek", "stackIsEmpty", "stackCount",
+            "queue", "queueEnqueue", "queueDequeue", "queuePeek", "queueIsEmpty", "queueCount",
+        },
+        ["math"] = new[]
+        {
+            "abs", "acos", "asin", "atan", "atan2", "ceil", "clamp", "cos", "degrees", "exp", "floor", "inverseLerp",
+            "lerp", "log", "log10", "log2", "mapRange", "max", "min", "pow", "radians", "random", "randomInt",
+            "randomRange", "round", "seed", "sign", "sin", "sqrt", "tan", "pi", "e", "tau", "nan", "infinity",
+        },
+        ["time"] = new[]
+        {
+            "nowUtc", "nowLocal", "nowMillis", "nowSeconds", "monotonicMillis", "ticks", "sleep", "elapsedMillis",
+            "elapsedSeconds", "formatMillis",
+        },
+        ["json"] = new[]
+        {
+            "parse", "stringify", "stringifyPretty", "get", "getString", "getInt", "getLong", "getDouble", "getBool",
+            "hasKey",
+        },
+        ["env"] = new[]
+        {
+            "get", "getVariable", "has", "hasVariable", "tryGet", "tryGetVariable", "set", "setVariable", "unset",
+            "unsetVariable", "currentDirectory", "setCurrentDirectory", "arguments", "machineName", "userName", "osVersion",
+            "newLine", "processorCount", "processId", "platform",
+        },
     };
 
     private static readonly string[] BuiltinTypes =
@@ -167,6 +221,47 @@ public sealed class LanguageFeatures
         var lineBefore = lineStart >= 0 ? before[(lineStart + 1)..] : before;
         var items = new List<CompletionItemDto>();
 
+        var trimmedLine = lineBefore.TrimStart();
+        if ((trimmedLine.StartsWith("using ", StringComparison.Ordinal) || trimmedLine.StartsWith("import ", StringComparison.Ordinal)) &&
+            !trimmedLine.Contains('"'))
+        {
+            var afterVerb = trimmedLine[(trimmedLine.IndexOf(' ') + 1)..];
+            if (!afterVerb.Contains(" as ", StringComparison.Ordinal))
+            {
+                var typedNamespace = afterVerb.Trim();
+                var partialNamespace = typedNamespace.EndsWith(".", StringComparison.Ordinal);
+                void AddNamespaceItem(string fullName, string detail, string sort)
+                {
+                    if (partialNamespace)
+                    {
+                        if (!fullName.StartsWith(typedNamespace, StringComparison.Ordinal) || fullName.Length == typedNamespace.Length) return;
+                        var label = fullName[typedNamespace.Length..];
+                        items.Add(new CompletionItemDto { Label = label, Kind = 9, Detail = detail, SortText = sort + label });
+                    }
+                    else
+                    {
+                        items.Add(new CompletionItemDto { Label = fullName, Kind = 9, Detail = detail, SortText = sort + fullName });
+                    }
+                }
+                foreach (var ns in snapshot.DeclaredNamespaces) AddNamespaceItem(ns, "namespace", "0_");
+                foreach (var ns in snapshot.ImportedNamespaces) AddNamespaceItem(ns, "imported .NET namespace", "1_");
+                foreach (var ns in KnownDotNetNamespaces) AddNamespaceItem(ns, ".NET namespace", "1_");
+                foreach (var module in StandardLibrary.ModuleNames)
+                {
+                    var fullModule = "std." + module;
+                    if (partialNamespace && typedNamespace == "std.")
+                        items.Add(new CompletionItemDto { Label = module, Kind = 9, Detail = "standard library module", SortText = "2_" + module });
+                    else if (!partialNamespace)
+                        items.Add(new CompletionItemDto { Label = fullModule, Kind = 9, Detail = "standard library module", SortText = "2_" + fullModule });
+                }
+                var namespacePrefix = IdentifierPrefixRegex.Match(lineBefore).Groups["prefix"].Value;
+                var filteredNamespaces = namespacePrefix.Length > 0
+                    ? items.Where(i => i.Label.StartsWith(namespacePrefix, StringComparison.OrdinalIgnoreCase)).ToList()
+                    : items;
+                return new { isIncomplete = false, items = Dedupe(filteredNamespaces) };
+            }
+        }
+
         var memberMatch = MemberAccessRegex.Match(lineBefore);
         if (memberMatch.Success)
         {
@@ -223,6 +318,14 @@ public sealed class LanguageFeatures
         {
             foreach (var std in StdFunctions)
                 items.Add(new CompletionItemDto { Label = std, Kind = 3, Detail = "std function", SortText = "3_" + std });
+        }
+        if (model is not null)
+        {
+            foreach (var module in model.UsedStdModules)
+            {
+                if (StdModuleSymbols.TryGetValue(module, out var symbols))
+                    AddStdModuleItems(items, module, symbols);
+            }
         }
 
         // Members of the enclosing type (implicit self).
@@ -352,6 +455,16 @@ public sealed class LanguageFeatures
             }
             return Filter(items, prefix);
         }
+        else if (receiver.StartsWith("std.", StringComparison.Ordinal) && StdModuleSymbols.TryGetValue(receiver["std.".Length..], out var stdReceiverSymbols))
+        {
+            AddStdModuleItems(items, receiver["std.".Length..], stdReceiverSymbols);
+            return Filter(items, prefix);
+        }
+        else if (!receiver.Contains('.') && model is not null && model.StdModules.Contains(receiver) && StdModuleSymbols.TryGetValue(receiver, out var moduleReceiverSymbols))
+        {
+            AddStdModuleItems(items, receiver, moduleReceiverSymbols);
+            return Filter(items, prefix);
+        }
         else if (model is not null)
         {
             var receiverType = ReceiverTypeFromOccurrences(snapshot, path, offset, lastSegment);
@@ -397,6 +510,12 @@ public sealed class LanguageFeatures
         foreach (var method in AllInstanceMethods(owner))
             items.Add(new CompletionItemDto { Label = method.Name, Kind = 2, Detail = Signature(method), SortText = "1_" + method.Name });
         return Filter(items, prefix);
+    }
+
+    private static void AddStdModuleItems(List<CompletionItemDto> items, string module, IEnumerable<string> symbols)
+    {
+        foreach (var symbol in symbols)
+            items.Add(new CompletionItemDto { Label = symbol, Kind = 3, Detail = $"std.{module}", SortText = "1_" + symbol });
     }
 
     private static List<CompletionItemDto> Filter(List<CompletionItemDto> items, string prefix) =>
@@ -588,6 +707,7 @@ public sealed class LanguageFeatures
             }
         }
         var node = AstIndex.NodeAt(snapshot, actual, offset);
+        if (node is null) return null;
         if (node is ImportDirective import)
         {
             var kind = import.Kind switch

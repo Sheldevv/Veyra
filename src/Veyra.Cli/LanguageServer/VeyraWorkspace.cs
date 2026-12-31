@@ -4,6 +4,7 @@ using Veyra.Core;
 using Veyra.Core.Configuration;
 using Veyra.Core.Diagnostics;
 using Veyra.Core.Syntax;
+using Veyra.Cli;
 using Veyra.Parsing;
 using Veyra.Profiles;
 using Veyra.Semantics;
@@ -85,6 +86,7 @@ public sealed class VeyraWorkspace
     private string _lastKey = "";
     private readonly TextWriter _log;
     private string? _activePath;
+    private string? _workspaceRoot;
 
     public VeyraWorkspace(TextWriter? log = null)
     {
@@ -164,12 +166,34 @@ public sealed class VeyraWorkspace
         }
     }
 
+    /// <summary>Sets the workspace root reported by the LSP initialize request.</summary>
+    public void SetWorkspaceRoot(string? rootPath)
+    {
+        lock (_gate)
+        {
+            if (string.IsNullOrWhiteSpace(rootPath))
+            {
+                _workspaceRoot = null;
+                return;
+            }
+            try
+            {
+                var full = Path.GetFullPath(rootPath!);
+                _workspaceRoot = Directory.Exists(full) ? full : Path.GetDirectoryName(full) ?? full;
+            }
+            catch
+            {
+                _workspaceRoot = rootPath;
+            }
+        }
+    }
+
     public string? FindProjectRoot(string? hintPath)
     {
         var start = hintPath;
         if (string.IsNullOrEmpty(start))
         {
-            lock (_gate) start = _activePath ?? _open.Keys.FirstOrDefault();
+            lock (_gate) start = _workspaceRoot ?? _activePath ?? _open.Keys.FirstOrDefault();
         }
         if (string.IsNullOrEmpty(start)) return null;
         var directory = Directory.Exists(start) ? start : Path.GetDirectoryName(start);
@@ -210,10 +234,22 @@ public sealed class VeyraWorkspace
             var projectDirectory = FindProjectRoot(null) ?? FindProjectRoot(_open.Keys.FirstOrDefault());
             VeyraManifest? manifest = null;
             var manifestBag = new DiagnosticBag();
+            var dependencyReferences = new List<string>();
             if (projectDirectory is not null)
             {
                 var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
                 if (File.Exists(manifestPath)) manifest = VeyraManifest.Load(manifestPath, manifestBag);
+                if (manifest is not null && manifest.Dependencies.Count > 0)
+                {
+                    try
+                    {
+                        dependencyReferences.AddRange(PackageManager.RestoreIfNeeded(projectDirectory, manifest, manifestBag));
+                    }
+                    catch (Exception ex)
+                    {
+                        manifestBag.Error("VEY5401", $"Failed to resolve project dependencies: {ex.Message}", SourceSpan.Synthetic());
+                    }
+                }
             }
             var profileName = manifest?.Profile ?? "Default";
             var registry = new ProfileRegistry(projectDirectory);
@@ -280,6 +316,11 @@ public sealed class VeyraWorkspace
 
             var keyBuilder = new StringBuilder();
             keyBuilder.Append(profile.Name).Append('|').Append(projectDirectory ?? "").Append('|');
+            if (projectDirectory is not null)
+            {
+                var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
+                if (File.Exists(manifestPath)) keyBuilder.Append(File.GetLastWriteTimeUtc(manifestPath).Ticks).Append('|');
+            }
             foreach (var file in files)
             {
                 keyBuilder.Append(file).Append(':').Append(Hash(texts[file])).Append('|');
@@ -317,6 +358,7 @@ public sealed class VeyraWorkspace
             {
                 var unit = parsed[file].Result.Unit;
                 combined.Imports.AddRange(unit.Imports);
+                combined.Usings.AddRange(unit.Usings);
                 combined.Declarations.AddRange(unit.Declarations);
             }
             foreach (var file in files)
@@ -326,6 +368,7 @@ public sealed class VeyraWorkspace
 
             var bag = new DiagnosticBag();
             foreach (var file in files) bag.AddRange(parsed[file].Result.Diagnostics);
+            bag.AddRange(manifestBag.Items);
             SemanticModel? model = null;
             var runtimePath = RuntimeAssemblyPath();
             var baseDirectory = projectDirectory ?? Path.GetDirectoryName(files[0]) ?? Directory.GetCurrentDirectory();
@@ -333,6 +376,7 @@ public sealed class VeyraWorkspace
             {
                 var options = new SemanticOptions
                 {
+                    ReferencePaths = dependencyReferences,
                     RuntimeAssemblyPath = runtimePath,
                     ScopeMappings = profile.ScopeMappings,
                     NativeIncludeDirectories = new[] { baseDirectory, Path.Combine(baseDirectory, "native"), Path.Combine(baseDirectory, "include") },

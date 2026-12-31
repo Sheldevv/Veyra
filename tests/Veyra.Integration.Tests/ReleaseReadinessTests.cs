@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Veyra.Cli;
@@ -610,6 +610,74 @@ public class ReleaseReadinessTests
     }
 
     [Fact]
+    public void VersionMetadataDocsAndZedManifestAreConsistent()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Veyra.sln"))) directory = directory.Parent;
+        Assert.NotNull(directory);
+        var root = directory!.FullName;
+        var version = Veyra.Cli.Program.Version;
+        Assert.Equal("1.1.0", version);
+
+        var cliOut = new StringWriter();
+        var cliErr = new StringWriter();
+        Assert.Equal(0, Veyra.Cli.Program.Run(new[] { "--version" }, cliOut, cliErr));
+        Assert.Equal($"veyra {version}", cliOut.ToString().Trim());
+
+        var lspOut = new StringWriter();
+        var lspErr = new StringWriter();
+        Assert.Equal(0, Veyra.Cli.Program.Run(new[] { "lsp", "--version" }, lspOut, lspErr));
+        Assert.Equal($"Veyra Language Server {version}", lspOut.ToString().Trim());
+        var helpOut = new StringWriter();
+        Assert.Equal(0, Veyra.Cli.Program.Run(new[] { "lsp", "--help" }, helpOut, new StringWriter()));
+        Assert.Contains("veyra lsp", helpOut.ToString());
+        var badOut = new StringWriter();
+        var badErr = new StringWriter();
+        Assert.Equal(2, Veyra.Cli.Program.Run(new[] { "lsp", "--unknown" }, badOut, badErr));
+        Assert.Contains("VEY5011", badErr.ToString());
+
+        var packageJson = File.ReadAllText(Path.Combine(root, "editors", "vscode", "package.json"));
+        Assert.Contains($"\"version\": \"{version}\"", packageJson);
+        var packageLock = File.ReadAllText(Path.Combine(root, "editors", "vscode", "package-lock.json"));
+        Assert.Contains($"\"version\": \"{version}\"", packageLock);
+
+        var zedRoot = Path.Combine(root, "editors", "zed");
+        var manifest = File.ReadAllText(Path.Combine(zedRoot, "extension.toml"));
+        Assert.Contains("id = \"veyra\"", manifest);
+        Assert.Contains($"version = \"{version}\"", manifest);
+        Assert.Contains("[grammars.veyra]", manifest);
+        Assert.Contains("[language_servers.veyra-lsp]", manifest);
+        var config = File.ReadAllText(Path.Combine(zedRoot, "languages", "veyra", "config.toml"));
+        Assert.Contains("path_suffixes = [\"vey\"]", config);
+        Assert.Contains("line_comments", config);
+        Assert.Contains("brackets", config);
+        var highlights = File.ReadAllText(Path.Combine(zedRoot, "languages", "veyra", "highlights.scm"));
+        Assert.Contains("using_directive", highlights);
+        Assert.Contains("\"using\"", highlights);
+        foreach (var query in new[] { "brackets.scm", "indents.scm", "folds.scm", "outline.scm" })
+            Assert.True(File.Exists(Path.Combine(zedRoot, "languages", "veyra", query)), query);
+        var grammar = File.ReadAllText(Path.Combine(zedRoot, "tree-sitter-veyra", "grammar.js"));
+        Assert.Contains("using_directive", grammar);
+        Assert.True(File.Exists(Path.Combine(zedRoot, "tree-sitter-veyra", "src", "parser.c")));
+        var lib = File.ReadAllText(Path.Combine(zedRoot, "src", "lib.rs"));
+        Assert.Contains("language_server_command", lib);
+        Assert.Contains("veyra", lib);
+        Assert.Contains("lsp", lib);
+        Assert.True(File.Exists(Path.Combine(zedRoot, "README.md")));
+
+        foreach (var doc in new[]
+        {
+            Path.Combine("docs", "USING.md"),
+            Path.Combine("docs", "STANDARD_LIBRARY.md"),
+            Path.Combine("docs", "LSP.md"),
+            Path.Combine("docs", "ZED.md"),
+            Path.Combine("docs", "MIGRATION_1.0_TO_1.1.md"),
+            Path.Combine("docs", "releases", $"v{version}.md"),
+        })
+            Assert.True(File.Exists(Path.Combine(root, doc)), doc);
+    }
+
+    [Fact]
     public void ReleasePackagingMetadataAndAutomationAreConsistent()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -622,8 +690,15 @@ public class ReleaseReadinessTests
         Assert.Contains($"\"version\": \"{cliVersion}\"", packageJson);
         var packageLock = File.ReadAllText(Path.Combine(root, "editors", "vscode", "package-lock.json"));
         Assert.Contains($"\"version\": \"{cliVersion}\"", packageLock);
+        var cliProgram = File.ReadAllText(Path.Combine(root, "src", "Veyra.Cli", "Program.cs"));
+        Assert.Contains("Veyra Language Server {Version}", cliProgram);
+        var lspServer = File.ReadAllText(Path.Combine(root, "src", "Veyra.Cli", "LanguageServer", "LspServer.cs"));
+        Assert.Contains("Veyra.Cli.Program.Version", lspServer);
         var lspProgram = File.ReadAllText(Path.Combine(root, "src", "Veyra.LanguageServer", "Program.cs"));
-        Assert.Contains($"Veyra Language Server {cliVersion}", lspProgram);
+        Assert.Contains("Veyra.Cli.Program.CommandLsp", lspProgram);
+        var zedManifest = File.ReadAllText(Path.Combine(root, "editors", "zed", "extension.toml"));
+        Assert.Contains($"version = \"{cliVersion}\"", zedManifest);
+        Assert.Contains("editors/zed/tree-sitter-veyra", zedManifest);
 
         var extension = File.ReadAllText(Path.Combine(root, "editors", "vscode", "src", "extension.ts"));
         Assert.Contains("server", extension);
@@ -635,7 +710,7 @@ public class ReleaseReadinessTests
         Assert.DoesNotContain("server/**", ignoreLines);
         var extensionReadme = File.ReadAllText(Path.Combine(root, "editors", "vscode", "README.md"));
         Assert.Contains("code --install-extension", extensionReadme);
-        Assert.Contains("1.0.0", extensionReadme);
+        Assert.Contains(cliVersion, extensionReadme);
         Assert.True(File.Exists(Path.Combine(root, "editors", "vscode", "LICENSE")));
 
         var scriptPath = Path.Combine(root, "scripts", "package-release.sh");

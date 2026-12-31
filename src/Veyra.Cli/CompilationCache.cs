@@ -58,7 +58,7 @@ public sealed class CacheEntry
 /// </summary>
 public static class CompilationCache
 {
-    public const string CompilerVersion = "1.0.0";
+    public const string CompilerVersion = "1.1.0";
 
     public static string CacheDirectory(string projectDirectory) => Path.Combine(projectDirectory, "obj", "veyra-cache");
 

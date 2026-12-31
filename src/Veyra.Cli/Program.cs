@@ -9,7 +9,7 @@ namespace Veyra.Cli;
 
 public static class Program
 {
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
 
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {

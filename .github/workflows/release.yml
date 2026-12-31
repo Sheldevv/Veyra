@@ -42,6 +42,15 @@ jobs:
             echo "Missing release notes: docs/releases/v$version.md" >&2
             exit 1
           fi
+          zed_version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' editors/zed/extension.toml | head -n 1)"
+          if [ "$version" != "$zed_version" ]; then
+            echo "Zed extension version '$zed_version' does not match tag version '$version'." >&2
+            exit 1
+          fi
+          if ! grep -q 'Veyra.Cli.Program.Version' src/Veyra.Cli/LanguageServer/LspServer.cs; then
+            echo "Language server does not use the shared CLI version constant." >&2
+            exit 1
+          fi
 
       - name: Run test suite
         run: dotnet test Veyra.sln --nologo

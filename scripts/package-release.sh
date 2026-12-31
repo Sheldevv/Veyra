@@ -47,9 +47,17 @@ if [[ "$EXT_VERSION" != "$VERSION" ]]; then
   echo "error: VS Code extension version '$EXT_VERSION' does not match the release version '$VERSION'." >&2
   exit 1
 fi
-LSP_VERSION="$(sed -n 's/.*Veyra Language Server \([0-9][^"]*\).*/\1/p' "$ROOT/src/Veyra.LanguageServer/Program.cs" | head -n 1)"
-if [[ -n "$LSP_VERSION" && "$LSP_VERSION" != "$VERSION" ]]; then
-  echo "error: language server version '$LSP_VERSION' does not match the release version '$VERSION'." >&2
+if ! grep -q 'Veyra.Cli.Program.Version' "$ROOT/src/Veyra.Cli/LanguageServer/LspServer.cs"; then
+  echo "error: the language server does not use the shared CLI version constant." >&2
+  exit 1
+fi
+ZED_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT/editors/zed/extension.toml" | head -n 1)"
+if [[ "$ZED_VERSION" != "$VERSION" ]]; then
+  echo "error: Zed extension version '$ZED_VERSION' does not match the release version '$VERSION'." >&2
+  exit 1
+fi
+if [[ ! -f "$ROOT/docs/releases/v$VERSION.md" ]]; then
+  echo "error: missing release notes docs/releases/v$VERSION.md." >&2
   exit 1
 fi
 

@@ -43,7 +43,7 @@ public sealed class IrBuilder
 
         foreach (var enumSymbol in _model.Enums)
         {
-            var irEnum = new IrEnum { Name = enumSymbol.Name, UnderlyingType = enumSymbol.UnderlyingType };
+            var irEnum = new IrEnum { Name = enumSymbol.CSharpTypeName, UnderlyingType = enumSymbol.UnderlyingType };
             foreach (var member in enumSymbol.Members) irEnum.Members.Add((member.Name, member.Value));
             module.Enums.Add(irEnum);
         }
@@ -83,6 +83,24 @@ public sealed class IrBuilder
             }
             module.MainStatements.Add(LowerStatement(statement));
         }
+        // A program with no executable top-level statements runs its zero-parameter 'main' function.
+        if (emitEntryPoint && !_unit.TopLevelStatements.Any(s => s is not VariableDeclarationStatement))
+        {
+            var main = _model.Functions.FirstOrDefault(f =>
+                !f.IsMethod && f.Name == "main" && f.Parameters.Count == 0 && !f.IsNative && f.BuiltinKind == BuiltinFunctionKind.None);
+            if (main is not null)
+            {
+                module.MainStatements.Add(new IrExpressionStatement
+                {
+                    Expression = new IrCall
+                    {
+                        Kind = CallKind.UserFunction,
+                        Function = main,
+                        Type = main.ReturnType == PrimitiveType.Void || main.ReturnType is ErrorType ? PrimitiveType.Void : main.ReturnType,
+                    },
+                });
+            }
+        }
         return module;
     }
 
@@ -118,8 +136,8 @@ public sealed class IrBuilder
     {
         var ir = new IrClass
         {
-            Name = cls.Name,
-            BaseClassName = cls.BaseClass?.Name,
+            Name = cls.CSharpTypeName,
+            BaseClassName = cls.BaseClass?.CSharpTypeName,
             ExternalBaseCsName = cls.ExternalBase?.CSharpName,
         };
         foreach (var field in cls.Fields)
@@ -130,6 +148,7 @@ public sealed class IrBuilder
                 Type = field.Type,
                 Initializer = field.Initializer is not null ? LowerExpression(field.Initializer) : null,
                 IsConst = field.IsConst,
+                IsStatic = field.IsStatic,
                 IsConstructorParameter = field.IsConstructorParameter,
             });
         }
@@ -143,9 +162,9 @@ public sealed class IrBuilder
 
     private IrStruct LowerStruct(StructSymbol st, HashSet<FunctionSymbol> overridden)
     {
-        var ir = new IrStruct { Name = st.Name };
+        var ir = new IrStruct { Name = st.CSharpTypeName };
         foreach (var field in st.Fields)
-            ir.Fields.Add(new IrField { Name = field.Name, Type = field.Type, IsConst = field.IsConst });
+            ir.Fields.Add(new IrField { Name = field.Name, Type = field.Type, IsConst = field.IsConst, IsStatic = field.IsStatic });
         foreach (var method in st.Methods) ir.Methods.Add(LowerFunction(method, overridden, st.Name));
         return ir;
     }
@@ -167,11 +186,12 @@ public sealed class IrBuilder
     {
         var ir = new IrFunction
         {
-            Name = fn.Name,
+            Name = fn.IsMethod ? fn.Name : fn.CSharpName,
             ReturnType = fn.ReturnType,
             IsMethod = fn.IsMethod,
+            IsStatic = fn.IsStatic,
             IsOverride = fn.IsOverride,
-            IsVirtual = overridden.Contains(fn),
+            IsVirtual = !fn.IsStatic && overridden.Contains(fn),
             OwnerTypeName = ownerTypeName,
         };
         foreach (var parameter in fn.Parameters)
@@ -470,7 +490,18 @@ public sealed class IrBuilder
     private IrExpression LowerIdentifier(IdentifierExpression identifier)
     {
         if (_model.Symbols.TryGetValue(identifier, out var symbol))
+        {
+            if (symbol is FieldSymbol { IsStatic: true, Owner: not null } staticField)
+            {
+                return new IrMemberAccess
+                {
+                    StaticTypeName = staticField.Owner!.CSharpTypeName,
+                    MemberName = staticField.Name,
+                    Type = staticField.Type,
+                };
+            }
             return NameForSymbol(symbol, identifier.Name);
+        }
         return new IrName { Name = identifier.Name, Kind = IrNameKind.Local };
     }
 
@@ -584,6 +615,8 @@ public sealed class IrBuilder
             case MemberKind.StaticExternalField:
             case MemberKind.StaticExternalProperty:
                 return new IrMemberAccess { StaticTypeName = resolved.DeclaringTypeCsName, MemberName = resolved.CsMemberName ?? member.MemberName };
+            case MemberKind.StaticField:
+                return new IrMemberAccess { StaticTypeName = resolved.DeclaringTypeCsName, MemberName = resolved.Field?.Name ?? member.MemberName };
             case MemberKind.ExternalProperty:
             case MemberKind.ExternalField:
                 return new IrMemberAccess { Target = LowerReceiverExpression(member.Target), MemberName = resolved.CsMemberName ?? member.MemberName };
@@ -606,7 +639,21 @@ public sealed class IrBuilder
             Type = info.ResultType,
         };
         foreach (var argument in expression.Arguments) node.Arguments.Add(LowerExpression(argument));
+        AppendStructFieldDefaults(node, info, expression.Arguments.Count);
         return node;
+    }
+
+    /// <summary>Fills omitted trailing struct constructor arguments with their declared field initializers.</summary>
+    private void AppendStructFieldDefaults(IrCall node, ResolvedCall info, int explicitArguments)
+    {
+        if (info.Kind != CallKind.Constructor || info.ConstructedType is not StructSymbol structSymbol) return;
+        var fields = structSymbol.Fields.Where(f => !f.IsStatic).ToList();
+        for (var i = explicitArguments; i < fields.Count; i++)
+        {
+            var initializer = fields[i].Initializer;
+            if (initializer is null) break;
+            node.Arguments.Add(LowerExpression(initializer));
+        }
     }
 
     private IrExpression LowerCall(CallExpression call)
@@ -635,6 +682,10 @@ public sealed class IrBuilder
                 {
                     node.Target = new IrSuper { Type = info.ReceiverType ?? PrimitiveType.Dynamic };
                 }
+                else if (info.Kind == CallKind.UserMethod && info.Function?.IsStatic == true && !string.IsNullOrEmpty(info.DeclaringTypeCsName))
+                {
+                    node.Target = new IrName { Name = info.DeclaringTypeCsName!, Kind = IrNameKind.Local, Type = PrimitiveType.Dynamic };
+                }
                 else if (!info.ImplicitSelf && call.Callee is MemberAccessExpression memberCallee)
                 {
                     node.Target = LowerExpression(memberCallee.Target);
@@ -650,6 +701,7 @@ public sealed class IrBuilder
         }
 
         foreach (var argument in call.Arguments) node.Arguments.Add(LowerExpression(argument));
+        AppendStructFieldDefaults(node, info, call.Arguments.Count);
         return node;
     }
 

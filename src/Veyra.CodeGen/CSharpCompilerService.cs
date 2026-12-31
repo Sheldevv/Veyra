@@ -32,6 +32,12 @@ public sealed class CSharpCompilerService
     public CSharpCompileResult Compile(IrModule module, CodeGenOptions options)
     {
         var source = new CSharpCodeGenerator().Generate(module);
+        return CompileSource(source, options);
+    }
+
+    /// <summary>Compiles already-generated C# source (for example from the compilation cache).</summary>
+    public CSharpCompileResult CompileSource(string source, CodeGenOptions options)
+    {
         var result = new CSharpCompileResult { Source = source };
         var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
         var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path: options.AssemblyName + ".cs", encoding: Encoding.UTF8);

@@ -86,12 +86,19 @@ public sealed partial class SemanticAnalyzer
         var symbol = LookupValueSymbol(identifier.Name);
         if (symbol is not null)
         {
+            if (!CheckAccessible(symbol, identifier.Span)) return ErrorType.Instance;
             _model.Symbols[identifier] = symbol;
             return TypeOfSymbol(symbol);
         }
         if (_types.ContainsKey(identifier.Name) || _nativeStructs.ContainsKey(identifier.Name) || _nativeEnums.ContainsKey(identifier.Name))
         {
             Error("VEY3076", $"'{identifier.Name}' is a type, not a value.", identifier.Span);
+            return ErrorType.Instance;
+        }
+        if (HasContext && CurrentContext.IsStatic && CurrentContext.OwnerType is { } staticOwner &&
+            staticOwner.AllFields().Any(f => f.Name == identifier.Name && !f.IsStatic))
+        {
+            Error("VEY3082", $"'{identifier.Name}' is an instance member of '{staticOwner.Name}' and cannot be used in a static context. Create a value or make the member static.", identifier.Span);
             return ErrorType.Instance;
         }
         Error("VEY3075", $"Unknown identifier '{identifier.Name}'.", identifier.Span);
@@ -105,6 +112,11 @@ public sealed partial class SemanticAnalyzer
             Error("VEY3077", "'self' can only be used inside a class or struct method or initializer.", expression.Span);
             return ErrorType.Instance;
         }
+        if (CurrentContext.IsStatic)
+        {
+            Error("VEY3082", "'self' cannot be used in a static method or static initializer. Static members have no instance.", expression.Span);
+            return ErrorType.Instance;
+        }
         return CurrentContext.OwnerType.Type;
     }
 
@@ -113,6 +125,11 @@ public sealed partial class SemanticAnalyzer
         if (!HasContext || CurrentContext.OwnerClass is null)
         {
             Error("VEY3078", "'super' can only be used inside a class method.", expression.Span);
+            return ErrorType.Instance;
+        }
+        if (CurrentContext.IsStatic)
+        {
+            Error("VEY3082", "'super' cannot be used in a static method or static initializer.", expression.Span);
             return ErrorType.Instance;
         }
         var cls = CurrentContext.OwnerClass;
@@ -188,12 +205,6 @@ public sealed partial class SemanticAnalyzer
         if (operandType is ErrorType) return ErrorType.Instance;
         if (!IsWritableTarget(unary.Operand, operandType, reportError: true))
             return operandType;
-        if (unary.Operand is IndexExpression && operandType.Kind == TypeKind.Dynamic)
-        {
-            Error("VEY3111", "Increment on a dynamic index is not supported. Read the value, add to it, and store it explicitly.", unary.Span);
-            return ErrorType.Instance;
-        }
-
         var isIncrement = unary.Operator is UnaryOperator.PreIncrement or UnaryOperator.PostIncrement;
         if (operandType.Kind == TypeKind.Dynamic)
         {
@@ -502,6 +513,11 @@ public sealed partial class SemanticAnalyzer
             case BinaryOperator.Greater: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Bool, RuntimeMethod = "Compare|gt" };
             case BinaryOperator.GreaterOrEqual: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Bool, RuntimeMethod = "Compare|ge" };
             case BinaryOperator.NullCoalesce: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "Coalesce" };
+            case BinaryOperator.BitAnd: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "BitAnd" };
+            case BinaryOperator.BitOr: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "BitOr" };
+            case BinaryOperator.Xor: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "Xor" };
+            case BinaryOperator.ShiftLeft: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "ShiftLeft" };
+            case BinaryOperator.ShiftRight: return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = PrimitiveType.Dynamic, RuntimeMethod = "ShiftRight" };
             default:
                 Error("VEY3080", $"Operator '{OperatorText(op)}' is not supported on dynamic values.", binary.OperatorSpan);
                 return new ResolvedBinary { Kind = BinaryKind.Dynamic, ResultType = ErrorType.Instance, RuntimeMethod = "Add" };
@@ -564,6 +580,7 @@ public sealed partial class SemanticAnalyzer
             if (LookupValueSymbol(name) is not null) return null;
             if (_types.TryGetValue(name, out var symbol))
             {
+                if (!CheckAccessible(symbol, target.Span)) return null;
                 if (symbol is EnumSymbol enumSymbol) return new TypeTarget { Symbol = enumSymbol };
                 return new TypeTarget { Symbol = symbol };
             }
@@ -582,6 +599,11 @@ public sealed partial class SemanticAnalyzer
         {
             var first = name[..firstDot];
             if (LookupValueSymbol(first) is not null) return null;
+            if (ResolveQualifiedTypeSymbol(name) is { } qualifiedType)
+            {
+                if (!CheckAccessible(qualifiedType, target.Span)) return null;
+                return new TypeTarget { Symbol = qualifiedType };
+            }
             var info = _metadata.FindType(name, _namespaces);
             return info is null ? null : new TypeTarget { External = info };
         }
@@ -613,6 +635,12 @@ public sealed partial class SemanticAnalyzer
                 var field = cls.Symbol.FindField(member.MemberName);
                 if (field is not null)
                 {
+                    if (field.IsStatic)
+                    {
+                        Error("VEY3082", $"Static member '{member.MemberName}' must be accessed through the type name: {(field.Owner ?? cls.Symbol).Name}.{member.MemberName}.", member.MemberSpan);
+                        return ErrorType.Instance;
+                    }
+                    if (!TryAddAccessibleField(member, field)) return ErrorType.Instance;
                     _model.Members[member] = new ResolvedMember
                     {
                         Kind = MemberKind.ClassField,
@@ -641,6 +669,12 @@ public sealed partial class SemanticAnalyzer
                 var field = st.Symbol.FindField(member.MemberName);
                 if (field is not null)
                 {
+                    if (field.IsStatic)
+                    {
+                        Error("VEY3082", $"Static member '{member.MemberName}' must be accessed through the type name: {st.Symbol.Name}.{member.MemberName}.", member.MemberSpan);
+                        return ErrorType.Instance;
+                    }
+                    if (!TryAddAccessibleField(member, field)) return ErrorType.Instance;
                     _model.Members[member] = new ResolvedMember
                     {
                         Kind = MemberKind.StructField,
@@ -766,8 +800,7 @@ public sealed partial class SemanticAnalyzer
         }
         if (target.Symbol is ClassSymbol or StructSymbol)
         {
-            Error("VEY3083", $"Static members are not supported. Veyra types have no static fields or methods; create a value with '{target.Symbol.Name}(...)' or use top-level functions.", member.Span);
-            return ErrorType.Instance;
+            return ResolveStaticTypeMemberAccess(member, target.Symbol);
         }
         if (target.Symbol is not null)
         {
@@ -835,6 +868,51 @@ public sealed partial class SemanticAnalyzer
             return ErrorType.Instance;
         }
         Error("VEY3084", $"'{member.MemberName}' cannot be resolved on a type name.", member.MemberSpan);
+        return ErrorType.Instance;
+    }
+
+    private static FieldSymbol? FindStaticField(TypeSymbol owner, string name)
+    {
+        for (var current = owner as ClassSymbol; current is not null; current = current.BaseClass)
+        {
+            var field = current.Fields.FirstOrDefault(f => f.Name == name && f.IsStatic);
+            if (field is not null) return field;
+        }
+        if (owner is StructSymbol st) return st.Fields.FirstOrDefault(f => f.Name == name && f.IsStatic);
+        return null;
+    }
+
+    private VeyraType ResolveStaticTypeMemberAccess(MemberAccessExpression member, TypeSymbol owner)
+    {
+        var field = FindStaticField(owner, member.MemberName);
+        if (field is not null)
+        {
+            if (!CheckAccessible(field, member.MemberSpan)) return ErrorType.Instance;
+            _model.Members[member] = new ResolvedMember
+            {
+                Kind = MemberKind.StaticField,
+                Field = field,
+                Type = field.Type,
+                IsStatic = true,
+                IsWritable = !field.IsConst,
+                DeclaringTypeCsName = (field.Owner ?? owner).CSharpTypeName,
+            };
+            return field.Type;
+        }
+        var methods = owner is ClassSymbol cls
+            ? CollectClassMethods(cls, member.MemberName)
+            : owner.Methods.Where(m => m.Name == member.MemberName).ToList();
+        if (methods.Any(m => m.IsStatic))
+        {
+            Error("VEY3084", $"'{member.MemberName}' is a static method of '{owner.Name}'. Call it with parentheses: {owner.Name}.{member.MemberName}(...).", member.MemberSpan);
+            return ErrorType.Instance;
+        }
+        if (methods.Count > 0 || owner.AllFields().Any(f => f.Name == member.MemberName && !f.IsStatic))
+        {
+            Error("VEY3082", $"'{member.MemberName}' is an instance member of '{owner.Name}' and cannot be accessed through the type name. Create a value first.", member.MemberSpan);
+            return ErrorType.Instance;
+        }
+        Error("VEY3084", $"Type '{owner.Name}' has no static member '{member.MemberName}'.", member.MemberSpan);
         return ErrorType.Instance;
     }
 
@@ -993,6 +1071,11 @@ public sealed partial class SemanticAnalyzer
             AssignmentOperator.MultiplyAssign => "Multiply",
             AssignmentOperator.DivideAssign => "Divide",
             AssignmentOperator.ModuloAssign => "Modulo",
+            AssignmentOperator.BitAndAssign => "BitAnd",
+            AssignmentOperator.BitOrAssign => "BitOr",
+            AssignmentOperator.XorAssign => "Xor",
+            AssignmentOperator.ShiftLeftAssign => "ShiftLeft",
+            AssignmentOperator.ShiftRightAssign => "ShiftRight",
             _ => "Add",
         };
         var arithmeticOp = assignment.Operator switch
@@ -1001,16 +1084,16 @@ public sealed partial class SemanticAnalyzer
             AssignmentOperator.SubtractAssign => BinaryOperator.Subtract,
             AssignmentOperator.MultiplyAssign => BinaryOperator.Multiply,
             AssignmentOperator.DivideAssign => BinaryOperator.Divide,
-            _ => BinaryOperator.Modulo,
+            AssignmentOperator.ModuloAssign => BinaryOperator.Modulo,
+            AssignmentOperator.BitAndAssign => BinaryOperator.BitAnd,
+            AssignmentOperator.BitOrAssign => BinaryOperator.BitOr,
+            AssignmentOperator.XorAssign => BinaryOperator.Xor,
+            AssignmentOperator.ShiftLeftAssign => BinaryOperator.ShiftLeft,
+            _ => BinaryOperator.ShiftRight,
         };
 
         if (targetType.Kind == TypeKind.Dynamic)
         {
-            if (assignment.Target is IndexExpression)
-            {
-                Error("VEY3112", "Compound assignment on a dynamic index is not supported. Read the value, compute the new value, and store it explicitly.", assignment.OperatorSpan);
-                return targetType;
-            }
             _model.Assignments[assignment] = new ResolvedAssignment
             {
                 Kind = AssignmentKind.DynamicCompound,
@@ -1033,6 +1116,39 @@ public sealed partial class SemanticAnalyzer
                 TargetType = targetType,
                 PromotedType = targetType,
             };
+            return targetType;
+        }
+
+        var isBitwise = arithmeticOp is BinaryOperator.BitAnd or BinaryOperator.BitOr or BinaryOperator.Xor;
+        var isShift = arithmeticOp is BinaryOperator.ShiftLeft or BinaryOperator.ShiftRight;
+        if (isBitwise || isShift)
+        {
+            if (!targetType.IsInteger || !valueType.IsInteger)
+            {
+                Error("VEY3080", $"Operator '{OperatorText(arithmeticOp)}=' requires integer operands, not '{targetType.DisplayName}' and '{valueType.DisplayName}'.", assignment.OperatorSpan);
+            }
+            else if (isShift)
+            {
+                _model.Assignments[assignment] = new ResolvedAssignment
+                {
+                    Kind = AssignmentKind.NumericCompound,
+                    TargetType = targetType,
+                    PromotedType = PromoteUnary(targetType),
+                };
+            }
+            else if (!TryPromoteNumeric(targetType, valueType, out var bitPromoted))
+            {
+                Error("VEY3080", $"Operator '{OperatorText(arithmeticOp)}=' cannot be applied to '{targetType.DisplayName}' and '{valueType.DisplayName}'.", assignment.OperatorSpan);
+            }
+            else
+            {
+                _model.Assignments[assignment] = new ResolvedAssignment
+                {
+                    Kind = AssignmentKind.NumericCompound,
+                    TargetType = targetType,
+                    PromotedType = bitPromoted,
+                };
+            }
             return targetType;
         }
 
@@ -1130,6 +1246,16 @@ public sealed partial class SemanticAnalyzer
 
     private VeyraType CheckListLiteral(ListLiteralExpression literal, VeyraType? expected)
     {
+        if (expected is PrimitiveType { Kind: TypeKind.Dynamic })
+        {
+            foreach (var element in literal.Elements)
+            {
+                var elementType = CheckExpression(element, null);
+                if (elementType == PrimitiveType.Void)
+                    Error("VEY3095", "List elements must produce values.", element.Span);
+            }
+            return new ListType(PrimitiveType.Dynamic);
+        }
         if (expected is ListType expectedList)
         {
             foreach (var element in literal.Elements)

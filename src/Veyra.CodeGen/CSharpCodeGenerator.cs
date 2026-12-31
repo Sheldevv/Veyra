@@ -153,22 +153,27 @@ public sealed class CSharpCodeGenerator
         foreach (var field in irStruct.Fields)
         {
             var readOnly = field.IsConst ? "readonly " : "";
-            WriteLine($"public {readOnly}{CSharpTypeMapper.Map(field.Type)} {CSharpNaming.Sanitize(field.Name)};");
+            var staticModifier = field.IsStatic ? "static " : "";
+            var init = field.IsStatic && field.Initializer is not null
+                ? " = " + EmitExpression(field.Initializer)
+                : field.IsStatic && DefaultContainerInit(field.Type) is { } container ? " = " + container : "";
+            WriteLine($"public {staticModifier}{readOnly}{CSharpTypeMapper.Map(field.Type)} {CSharpNaming.Sanitize(field.Name)}{init};");
         }
-        if (irStruct.Fields.Count > 0)
+        var instanceFields = irStruct.Fields.Where(f => !f.IsStatic).ToList();
+        if (instanceFields.Count > 0)
         {
-            var parameters = string.Join(", ", irStruct.Fields.Select(f =>
+            var parameters = string.Join(", ", instanceFields.Select(f =>
                 CSharpTypeMapper.Map(f.Type) + " " + CSharpNaming.Sanitize(f.Name)));
             WriteLine($"public {CSharpNaming.Sanitize(irStruct.Name)}({parameters})");
             OpenBrace();
-            foreach (var field in irStruct.Fields)
+            foreach (var field in instanceFields)
             {
                 var name = CSharpNaming.Sanitize(field.Name);
                 WriteLine($"this.{name} = {name};");
             }
             CloseBrace();
         }
-        foreach (var method in irStruct.Methods) EmitFunction(method, isStatic: false);
+        foreach (var method in irStruct.Methods) EmitFunction(method, isStatic: method.IsStatic);
         CloseBrace();
         WriteLine();
     }
@@ -183,6 +188,14 @@ public sealed class CSharpCodeGenerator
         foreach (var field in irClass.Fields)
         {
             var readOnly = field.IsConst ? "readonly " : "";
+            if (field.IsStatic)
+            {
+                var staticInit = field.Initializer is not null
+                    ? " = " + EmitExpression(field.Initializer)
+                    : DefaultContainerInit(field.Type) is { } staticContainer ? " = " + staticContainer : "";
+                WriteLine($"public static {readOnly}{CSharpTypeMapper.Map(field.Type)} {CSharpNaming.Sanitize(field.Name)}{staticInit};");
+                continue;
+            }
             var defaultInit = field.Initializer is null && !field.IsConstructorParameter ? DefaultContainerInit(field.Type) : null;
             var suffix = defaultInit is not null ? " = " + defaultInit : "";
             WriteLine($"public {readOnly}{CSharpTypeMapper.Map(field.Type)} {CSharpNaming.Sanitize(field.Name)}{suffix};");
@@ -201,12 +214,12 @@ public sealed class CSharpCodeGenerator
         }
         foreach (var field in irClass.Fields)
         {
-            if (field.Initializer is null) continue;
+            if (field.Initializer is null || field.IsStatic) continue;
             WriteLine($"this.{CSharpNaming.Sanitize(field.Name)} = {EmitExpression(field.Initializer)};");
         }
         CloseBrace();
         WriteLine();
-        foreach (var method in irClass.Methods) EmitFunction(method, isStatic: false);
+        foreach (var method in irClass.Methods) EmitFunction(method, isStatic: method.IsStatic);
         CloseBrace();
         WriteLine();
     }
@@ -231,7 +244,7 @@ public sealed class CSharpCodeGenerator
     {
         if (function is null) return "__veyra_missing";
         if (!function.IsMethod && function.Name == "Main") return "__VeyraUserMain";
-        return CSharpNaming.Sanitize(function.Name);
+        return CSharpNaming.Sanitize(function.CSharpName);
     }
 
     private static string MethodCsName(FunctionSymbol? function)
@@ -605,7 +618,7 @@ public sealed class CSharpCodeGenerator
             }
             case CallKind.Constructor:
             {
-                var typeName = call.ConstructedType is not null ? CSharpNaming.Sanitize(call.ConstructedType.Name) : "object";
+                var typeName = call.ConstructedType is not null ? CSharpNaming.Sanitize(call.ConstructedType.CSharpTypeName) : "object";
                 return $"new {typeName}({args})";
             }
             case CallKind.ExternalConstructor:
@@ -864,7 +877,9 @@ public sealed class CSharpCodeGenerator
                     ? EmitExpression(unary.Operand)
                     : $"(+{EmitOperand(unary.Operand)})";
             case UnaryOperator.BitwiseNot:
-                return $"(~{EmitOperand(unary.Operand)})";
+                return unary.Operand.Type.Kind == TypeKind.Dynamic
+                    ? $"global::Veyra.Runtime.VeyraRuntime.BitwiseNot({EmitExpression(unary.Operand)})"
+                    : $"(~{EmitOperand(unary.Operand)})";
             default:
                 return EmitExpression(unary.Operand);
         }
@@ -957,6 +972,11 @@ public sealed class CSharpCodeGenerator
             case "Multiply":
             case "Divide":
             case "Modulo":
+            case "BitAnd":
+            case "BitOr":
+            case "Xor":
+            case "ShiftLeft":
+            case "ShiftRight":
                 return $"global::Veyra.Runtime.VeyraRuntime.{binary.RuntimeMethod}({l}, {r})";
             case "Equal":
             {
@@ -984,13 +1004,19 @@ public sealed class CSharpCodeGenerator
 
     private string EmitAssignment(IrAssignment assignment)
     {
+        if (assignment.Target is IrIndex dynamicIndex && dynamicIndex.Target.Type.Kind == TypeKind.Dynamic)
+        {
+            var dTarget = EmitExpression(dynamicIndex.Target);
+            var dIndex = EmitExpression(dynamicIndex.Index);
+            var dValue = EmitExpression(assignment.Value);
+            if (assignment.Kind == AssignmentKind.Simple)
+                return $"global::Veyra.Runtime.VeyraRuntime.SetIndex({dTarget}, {dIndex}, {dValue})";
+            var dMethod = assignment.RuntimeMethod ?? "Add";
+            return $"global::Veyra.Runtime.VeyraRuntime.CompoundIndex({dTarget}, {dIndex}, \"{dMethod}\", {dValue})";
+        }
         var target = EmitExpression(assignment.Target);
         if (assignment.Kind == AssignmentKind.Simple)
         {
-            if (assignment.Target is IrIndex dynamicIndex && dynamicIndex.Target.Type.Kind == TypeKind.Dynamic)
-            {
-                return $"global::Veyra.Runtime.VeyraRuntime.SetIndex({EmitExpression(dynamicIndex.Target)}, {EmitExpression(dynamicIndex.Index)}, {EmitExpression(assignment.Value)})";
-            }
             return $"{target} = {EmitExpression(assignment.Value)}";
         }
         var value = EmitExpression(assignment.Value);
@@ -1006,8 +1032,15 @@ public sealed class CSharpCodeGenerator
                     AssignmentOperator.SubtractAssign => "-",
                     AssignmentOperator.MultiplyAssign => "*",
                     AssignmentOperator.DivideAssign => "/",
-                    _ => "%",
+                    AssignmentOperator.ModuloAssign => "%",
+                    AssignmentOperator.BitAndAssign => "&",
+                    AssignmentOperator.BitOrAssign => "|",
+                    AssignmentOperator.XorAssign => "^",
+                    AssignmentOperator.ShiftLeftAssign => "<<",
+                    _ => ">>",
                 };
+                if (assignment.Operator is AssignmentOperator.ShiftLeftAssign or AssignmentOperator.ShiftRightAssign)
+                    value = $"((int)({value}))";
                 return $"{target} = (({targetType})((({promoted})({target})) {op} ({value})))";
             }
             case AssignmentKind.StringConcatCompound:
@@ -1027,6 +1060,14 @@ public sealed class CSharpCodeGenerator
 
     private string EmitIncrement(IrIncrement increment)
     {
+        if (increment.Target is IrIndex dynamicIndex && dynamicIndex.Target.Type.Kind == TypeKind.Dynamic)
+        {
+            var incTarget = EmitExpression(dynamicIndex.Target);
+            var incIndex = EmitExpression(dynamicIndex.Index);
+            var inc = increment.IsIncrement ? "true" : "false";
+            var prefix = increment.IsPrefix ? "true" : "false";
+            return $"global::Veyra.Runtime.VeyraRuntime.IncrementIndex({incTarget}, {incIndex}, {inc}, {prefix})";
+        }
         var target = EmitExpression(increment.Target);
         if (increment.Kind == AssignmentKind.DynamicCompound)
         {

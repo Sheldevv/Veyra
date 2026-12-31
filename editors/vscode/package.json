@@ -1,0 +1,131 @@
+{
+  "name": "veyra-language",
+  "displayName": "Veyra Language",
+  "description": "Language support for the Veyra programming language: syntax highlighting, snippets, live diagnostics, completion, hover, navigation, rename, signature help, formatting and semantic tokens.",
+  "version": "0.1.0",
+  "publisher": "veyra",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "veyra",
+    "language",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:veyra",
+    "workspaceContains:**/veyra.toml"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "veyra",
+        "aliases": [
+          "Veyra",
+          "veyra"
+        ],
+        "extensions": [
+          ".vey"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "veyra",
+        "scopeName": "source.veyra",
+        "path": "./syntaxes/veyra.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "veyra",
+        "path": "./snippets/veyra.json"
+      }
+    ],
+    "configuration": {
+      "title": "Veyra",
+      "properties": {
+        "veyra.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Veyra language server: a Veyra.LanguageServer.dll (run with dotnet) or a native executable. Leave empty to detect it automatically."
+        },
+        "veyra.dotnet.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the dotnet executable. Leave empty to detect it from DOTNET_ROOT or PATH."
+        },
+        "veyra.cli.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Veyra CLI executable (veyra). Leave empty to detect it automatically."
+        },
+        "veyra.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace communication between VS Code and the Veyra language server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "veyra.runProject",
+        "title": "Veyra: Run Project"
+      },
+      {
+        "command": "veyra.buildDebug",
+        "title": "Veyra: Build Debug"
+      },
+      {
+        "command": "veyra.buildRelease",
+        "title": "Veyra: Build Release"
+      },
+      {
+        "command": "veyra.checkProject",
+        "title": "Veyra: Check Project"
+      },
+      {
+        "command": "veyra.formatDocument",
+        "title": "Veyra: Format Document"
+      },
+      {
+        "command": "veyra.restartLanguageServer",
+        "title": "Veyra: Restart Language Server"
+      },
+      {
+        "command": "veyra.showGeneratedCSharp",
+        "title": "Veyra: Show Generated C#"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --allow-missing-repository",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.6.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sheldevv/Veyra"
+  },
+  "license": "MIT"
+}

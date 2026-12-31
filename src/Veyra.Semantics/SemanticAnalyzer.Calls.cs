@@ -357,12 +357,19 @@ public sealed partial class SemanticAnalyzer
             List<FunctionSymbol> ownerMethods = CurrentContext.OwnerClass is { } ownerClass
                 ? CollectClassMethods(ownerClass, id.Name)
                 : CurrentContext.OwnerType.Methods.Where(m => m.Name == id.Name).ToList();
+            if (CurrentContext.IsStatic) ownerMethods = ownerMethods.Where(m => m.IsStatic).ToList();
+            else
+            {
+                var instanceMethods = ownerMethods.Where(m => !m.IsStatic).ToList();
+                if (instanceMethods.Count > 0) ownerMethods = instanceMethods;
+            }
             if (ownerMethods.Count > 0)
                 return ResolveMethodCall(call, ownerMethods, id.Name, id.Span, implicitSelf: true, isSuperCall: false, CurrentContext.OwnerType.Type);
         }
 
-        // Top-level and native functions.
-        if (_functionsByName.TryGetValue(id.Name, out var functions) && functions.Count > 0)
+        // Top-level, namespaced (current or imported), and native functions.
+        var functions = LookupFunctions(id.Name);
+        if (functions.Count > 0)
         {
             var selected = SelectCandidate(BuildFunctionCandidates(functions), call.Arguments, id.Name, call.Span);
             if (selected is null)
@@ -371,6 +378,11 @@ public sealed partial class SemanticAnalyzer
                 return ErrorType.Instance;
             }
             var function = selected.Candidate.Function!;
+            if (!CheckAccessible(function, call.Span))
+            {
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+                return ErrorType.Instance;
+            }
             var resultType = function.IsNative ? function.ReturnType : ResolveFunctionReturnType(function);
             _model.Calls[call] = new ResolvedCall
             {
@@ -451,13 +463,13 @@ public sealed partial class SemanticAnalyzer
         }
         if (_types.TryGetValue(name, out var symbol))
         {
+            attempted = true;
+            if (!CheckAccessible(symbol, span)) return ErrorType.Instance;
             if (symbol is EnumSymbol)
             {
-                attempted = true;
                 Error("VEY3107", $"Cannot construct enum type '{name}'. Use an enum member such as '{name}.Member'.", span);
                 return ErrorType.Instance;
             }
-            attempted = true;
             return symbol.Type;
         }
         if (_nativeStructs.ContainsKey(name))
@@ -505,10 +517,11 @@ public sealed partial class SemanticAnalyzer
             case StructType st:
             {
                 var candidate = new CallCandidate { Name = st.Symbol.Name, Order = 0 };
-                foreach (var field in st.Symbol.Fields)
+                foreach (var field in st.Symbol.Fields.Where(f => !f.IsStatic))
                 {
                     candidate.ParamTypes.Add(field.Type);
-                    candidate.HasDefault.Add(false);
+                    // A struct field initializer acts as the default for omitted construction arguments.
+                    candidate.HasDefault.Add(field.Initializer is not null);
                 }
                 SelectCandidate(new List<CallCandidate> { candidate }, args, st.Symbol.Name, node.Span);
                 _model.Calls[node] = new ResolvedCall { Kind = CallKind.Constructor, ConstructedType = st.Symbol, ResultType = targetType };
@@ -586,6 +599,21 @@ public sealed partial class SemanticAnalyzer
 
     private VeyraType CheckMemberCall(CallExpression call, MemberAccessExpression member)
     {
+        if (TryGetDottedName(call.Callee, out var qualifiedCallee))
+        {
+            var qualifiedType = ResolveQualifiedTypeSymbol(qualifiedCallee);
+            if (qualifiedType is not null)
+            {
+                if (!CheckAccessible(qualifiedType, call.Span))
+                {
+                    CheckArgsLoosely(call);
+                    _model.Calls[call] = new ResolvedCall { Kind = CallKind.Constructor, ResultType = ErrorType.Instance };
+                    return ErrorType.Instance;
+                }
+                return CheckConstruction(call, qualifiedType.Type, call.Arguments);
+            }
+            if (TryCheckNamespaceFunctionCall(call, qualifiedCallee) is { } namespaceResult) return namespaceResult;
+        }
         var typeTarget = TryResolveTypeTarget(member.Target);
         if (typeTarget is not null)
         {
@@ -625,8 +653,10 @@ public sealed partial class SemanticAnalyzer
                 };
                 return method.ReturnType;
             }
+            if (typeTarget.Symbol is ClassSymbol staticClass) return ResolveStaticMethodCall(call, member, staticClass);
+            if (typeTarget.Symbol is StructSymbol staticStruct) return ResolveStaticMethodCall(call, member, staticStruct);
             CheckArgsLoosely(call);
-            Error("VEY3083", $"Static methods are not supported. '{member.MemberName}' cannot be called on a type name.", member.Span);
+            Error("VEY3084", $"'{member.MemberName}' cannot be called on a type name.", member.Span);
             _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ResultType = ErrorType.Instance };
             return ErrorType.Instance;
         }
@@ -651,13 +681,28 @@ public sealed partial class SemanticAnalyzer
                 var field = st.Symbol.FindField(member.MemberName);
                 if (field is not null)
                 {
+                    if (field.IsStatic)
+                    {
+                        CheckArgsLoosely(call);
+                        Error("VEY3082", $"Static member '{member.MemberName}' of struct '{st.Symbol.Name}' must be accessed through the type name: {st.Symbol.Name}.{member.MemberName}.", member.MemberSpan);
+                        _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ReceiverType = targetType, ResultType = ErrorType.Instance };
+                        return ErrorType.Instance;
+                    }
                     if (field.Type is FunctionType functionType) return ResolveDelegateInvokeMember(call, functionType, member.MemberName, targetType);
                     CheckArgsLoosely(call);
                     Error("VEY3093", $"'{member.MemberName}' is a field of type '{field.Type.DisplayName}', not a function.", member.MemberSpan);
                     _model.Calls[call] = new ResolvedCall { Kind = CallKind.DelegateInvoke, ResultType = ErrorType.Instance };
                     return ErrorType.Instance;
                 }
-                var methods = st.Symbol.Methods.Where(m => m.Name == member.MemberName).ToList();
+                var allMethods = st.Symbol.Methods.Where(m => m.Name == member.MemberName).ToList();
+                var methods = allMethods.Where(m => !m.IsStatic).ToList();
+                if (methods.Count == 0 && allMethods.Any(m => m.IsStatic))
+                {
+                    CheckArgsLoosely(call);
+                    Error("VEY3082", $"Static method '{member.MemberName}' of struct '{st.Symbol.Name}' cannot be called on a value. Use {st.Symbol.Name}.{member.MemberName}(...).", member.MemberSpan);
+                    _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ReceiverType = targetType, ResultType = ErrorType.Instance };
+                    return ErrorType.Instance;
+                }
                 if (methods.Count > 0)
                     return ResolveMethodCall(call, methods, member.MemberName, member.MemberSpan, implicitSelf: false, isSuperCall: false, targetType);
                 CheckArgsLoosely(call);
@@ -699,6 +744,90 @@ public sealed partial class SemanticAnalyzer
                 _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ReceiverType = targetType, ResultType = ErrorType.Instance };
                 return ErrorType.Instance;
         }
+    }
+
+    private static string DeclaringTypeName(TypeSymbol symbol) => symbol.Name;
+
+    private VeyraType? TryCheckNamespaceFunctionCall(CallExpression call, string fullName)
+    {
+        var lastDot = fullName.LastIndexOf('.');
+        if (lastDot <= 0) return null;
+        var ns = fullName[..lastDot];
+        var name = fullName[(lastDot + 1)..];
+        if (!_declaredNamespaces.Contains(ns)) return null;
+        var candidates = _functionsByName.TryGetValue(name, out var list)
+            ? list.Where(f => f.Namespace == ns).ToList()
+            : new List<FunctionSymbol>();
+        if (candidates.Count == 0)
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3084", $"Namespace '{ns}' has no function '{name}'.", call.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var selected = SelectCandidate(BuildFunctionCandidates(candidates), call.Arguments, name, call.Span);
+        if (selected is null)
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var function = selected.Candidate.Function!;
+        if (!CheckAccessible(function, call.Span))
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var resultType = function.IsNative ? function.ReturnType : ResolveFunctionReturnType(function);
+        _model.Calls[call] = new ResolvedCall
+        {
+            Kind = function.IsNative ? CallKind.NativeFunction : CallKind.UserFunction,
+            Function = function,
+            ResultType = resultType,
+        };
+        return resultType;
+    }
+
+    private VeyraType ResolveStaticMethodCall(CallExpression call, MemberAccessExpression member, TypeSymbol owner)
+    {
+        List<FunctionSymbol> all = owner is ClassSymbol cls
+            ? CollectClassMethods(cls, member.MemberName)
+            : owner.Methods.Where(m => m.Name == member.MemberName).ToList();
+        var statics = all.Where(m => m.IsStatic).ToList();
+        if (statics.Count == 0)
+        {
+            CheckArgsLoosely(call);
+            if (all.Count > 0)
+                Error("VEY3082", $"'{member.MemberName}' is an instance method of '{owner.Name}' and cannot be called through the type name. Create a value first.", member.MemberSpan);
+            else if (owner.Fields.Any(f => f.Name == member.MemberName && f.IsStatic))
+                Error("VEY3093", $"'{member.MemberName}' is a static field, not a method.", member.MemberSpan);
+            else
+                Error("VEY3084", $"Type '{owner.Name}' has no static method '{member.MemberName}'.", member.MemberSpan);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var selected = SelectCandidate(BuildFunctionCandidates(statics), call.Arguments, member.MemberName, call.Span);
+        if (selected is null)
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var function = selected.Candidate.Function!;
+        if (!CheckAccessible(function, call.Span))
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var resultType = ResolveFunctionReturnType(function);
+        _model.Calls[call] = new ResolvedCall
+        {
+            Kind = CallKind.UserMethod,
+            Function = function,
+            ResultType = resultType,
+            ImplicitSelf = false,
+            ReceiverType = owner.Type,
+            DeclaringTypeCsName = (function.Owner ?? owner).CSharpTypeName,
+        };
+        return resultType;
     }
 
     private VeyraType CheckSuperMethodCall(CallExpression call, MemberAccessExpression member)
@@ -763,13 +892,29 @@ public sealed partial class SemanticAnalyzer
         var field = cls.Symbol.FindField(member.MemberName);
         if (field is not null)
         {
+            if (field.IsStatic)
+            {
+                CheckArgsLoosely(call);
+                Error("VEY3082", $"Static member '{member.MemberName}' must be accessed through the type name: {DeclaringTypeName(field.Owner ?? cls.Symbol)}.{member.MemberName}.", member.MemberSpan);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ReceiverType = targetType, ResultType = ErrorType.Instance };
+                return ErrorType.Instance;
+            }
             if (field.Type is FunctionType functionType) return ResolveDelegateInvokeMember(call, functionType, member.MemberName, targetType);
             CheckArgsLoosely(call);
             Error("VEY3093", $"'{member.MemberName}' is a field of type '{field.Type.DisplayName}', not a function.", member.MemberSpan);
             _model.Calls[call] = new ResolvedCall { Kind = CallKind.DelegateInvoke, ReceiverType = targetType, ResultType = ErrorType.Instance };
             return ErrorType.Instance;
         }
-        var methods = CollectClassMethods(cls.Symbol, member.MemberName);
+        var allMethods = CollectClassMethods(cls.Symbol, member.MemberName);
+        var methods = allMethods.Where(m => !m.IsStatic).ToList();
+        if (methods.Count == 0 && allMethods.Any(m => m.IsStatic))
+        {
+            var staticMethod = allMethods.First(m => m.IsStatic);
+            CheckArgsLoosely(call);
+            Error("VEY3082", $"Static method '{member.MemberName}' cannot be called on an instance. Use {DeclaringTypeName(staticMethod.Owner ?? cls.Symbol)}.{member.MemberName}(...).", member.MemberSpan);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserMethod, ReceiverType = targetType, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
         if (methods.Count > 0)
             return ResolveMethodCall(call, methods, member.MemberName, member.MemberSpan, implicitSelf: false, isSuperCall: false, targetType);
 
@@ -828,6 +973,18 @@ public sealed partial class SemanticAnalyzer
             return ErrorType.Instance;
         }
         var function = selected.Candidate.Function!;
+        if (!implicitSelf && !CheckAccessible(function, span))
+        {
+            _model.Calls[call] = new ResolvedCall
+            {
+                Kind = CallKind.UserMethod,
+                IsSuperCall = isSuperCall,
+                ImplicitSelf = implicitSelf,
+                ReceiverType = receiverType,
+                ResultType = ErrorType.Instance,
+            };
+            return ErrorType.Instance;
+        }
         var resultType = ResolveFunctionReturnType(function);
         _model.Calls[call] = new ResolvedCall
         {

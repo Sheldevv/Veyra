@@ -197,6 +197,7 @@ public static class Program
             error.WriteLine("error VEYR001: Build failed; the program was not run.");
             return 1;
         }
+        if (parsed.Has("--verbose")) PrintCompileSummary(result, output);
         var host = DotNetManager.ResolveDotNetHost(result.ProjectDirectory);
         var startInfo = new ProcessStartInfo(host)
         {
@@ -227,16 +228,78 @@ public static class Program
     {
         var parsed = ParseArgs(args);
         var file = FirstFile(parsed);
+        var verbose = parsed.Has("--verbose");
+        var release = parsed.Has("--release");
+        var configuration = release ? "Release" : "Debug";
+        if (file is not null && CompilerPipeline.FindProjectRoot(Path.GetDirectoryName(Path.GetFullPath(file))!) is null)
+        {
+            // Standalone file build: use the in-process Roslyn path.
+            var single = CompileWithDiagnostics(new PipelineOptions
+            {
+                SourceFile = file,
+                ProjectDirectory = ProjectOption(parsed),
+                ProfileOverride = parsed.Get("--profile"),
+                ConfigurationOverride = release ? "Release" : null,
+            }, error);
+            if (!single.Success) return 1;
+            output.WriteLine($"Built {single.AssemblyName} -> {single.OutputAssemblyPath}");
+            return 0;
+        }
         var result = CompileWithDiagnostics(new PipelineOptions
         {
-            SourceFile = file,
+            SourceFile = null,
             ProjectDirectory = ProjectOption(parsed),
             ProfileOverride = parsed.Get("--profile"),
-            ConfigurationOverride = parsed.Has("--release") ? "Release" : null,
+            TranspileOnly = true,
+            ConfigurationOverride = configuration,
         }, error);
-        if (!result.Success) return 1;
-        output.WriteLine($"Built {result.AssemblyName} ({result.Compilation!.Source.Length} chars of C#) -> {result.OutputAssemblyPath}");
+        if (!result.Success)
+        {
+            DeleteBuildConfigurationOutput(ProjectOption(parsed), configuration);
+            return 1;
+        }
+        if (result.Manifest is null || result.Manifest.IsLibrary)
+        {
+            error.WriteLine("error VEY5302: The project is not an executable application.");
+            return 1;
+        }
+        var projectDirectory = result.ProjectDirectory ?? Directory.GetCurrentDirectory();
+        var outputOption = parsed.Get("-o") ?? parsed.Get("--output");
+        var finalOutput = Path.GetFullPath(outputOption ?? Path.Combine(projectDirectory, "build", configuration.ToLowerInvariant()));
+        var staging = Path.Combine(projectDirectory, "obj", "sdk", result.AssemblyName, configuration.ToLowerInvariant());
+        var options = new SdkBuildOptions
+        {
+            Configuration = configuration,
+            OutputDirectory = finalOutput,
+            StagingDirectory = staging,
+        };
+        if (!SdkBuild.Execute(result, result.Manifest, options, output, error, out _))
+        {
+            DeleteBuildConfigurationOutput(ProjectOption(parsed), configuration, result.ProjectDirectory);
+            return 1;
+        }
+        if (verbose) PrintCompileSummary(result, output);
+        var hostPath = SdkBuild.HostExecutablePath(finalOutput, result.AssemblyName);
+        output.WriteLine($"Built {result.AssemblyName} ({configuration}) -> {hostPath}");
         return 0;
+    }
+
+    private static void DeleteBuildConfigurationOutput(string? projectOption, string configuration, string? knownProjectDirectory = null)
+    {
+        var root = knownProjectDirectory
+            ?? (projectOption is { } option ? Path.GetFullPath(option) : CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory()));
+        if (root is null) return;
+        var directory = Path.Combine(root, "build", configuration.ToLowerInvariant());
+        try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+    }
+
+    private static void PrintCompileSummary(PipelineResult result, TextWriter output)
+    {
+        output.WriteLine($"Building {result.AssemblyName}...");
+        output.WriteLine($"{result.SourceFiles.Count} files checked");
+        if (result.FromCache) output.WriteLine("Compilation reused from cache");
+        if (result.ChangedFiles > 0) output.WriteLine($"{result.ChangedFiles} file(s) changed");
+        if (result.ReusedFiles > 0) output.WriteLine($"{result.ReusedFiles} file(s) reused from cache");
     }
 
     private static int CommandCheck(string[] args, TextWriter output, TextWriter error)
@@ -251,6 +314,7 @@ public static class Program
             CheckOnly = true,
         }, error);
         if (!result.Success) return 1;
+        if (parsed.Has("--verbose")) PrintCompileSummary(result, output);
         output.WriteLine($"Check passed: {result.SourceFiles.Count} file(s), no errors.");
         return 0;
     }
@@ -588,6 +652,45 @@ public static class Program
             error.WriteLine("error VEY5440: Projects with build.target = \"library\" cannot be published as an application.");
             return 1;
         }
+        var requestedRuntime = parsed.Get("--runtime");
+        if (requestedRuntime is not null && !SdkBuild.IsSupportedRuntime(requestedRuntime))
+        {
+            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{requestedRuntime}'. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}.");
+            return 1;
+        }
+        var verbose = parsed.Has("--verbose");
+        var singleFile = parsed.Has("--single-file");
+        var aot = parsed.Has("--aot");
+        var runtime = requestedRuntime ?? manifest.PublishRuntime;
+        if (runtime is not null) runtime = runtime.ToLowerInvariant();
+        var explicitSelfContained = parsed.Has("--self-contained") || parsed.Has("--self-contained=true");
+        var explicitFrameworkDependent = parsed.Has("--framework-dependent") || parsed.Has("--self-contained=false");
+        if (explicitSelfContained && explicitFrameworkDependent)
+        {
+            error.WriteLine("error VEY5443: --self-contained and --framework-dependent cannot be combined.");
+            return 1;
+        }
+        if (runtime is null && (singleFile || aot))
+            runtime = SdkBuild.CurrentHostRuntime();
+        var selfContained = explicitSelfContained
+            ? true
+            : explicitFrameworkDependent
+                ? false
+                : runtime is not null || manifest.PublishSelfContained;
+        if (runtime is null && selfContained)
+        {
+            runtime = SdkBuild.CurrentHostRuntime();
+        }
+        if (aot)
+        {
+            if (explicitFrameworkDependent)
+            {
+                error.WriteLine("error VEY5443: Native AOT requires a self-contained publish and cannot be combined with --framework-dependent.");
+                return 1;
+            }
+            selfContained = true;
+        }
+
         var result = CompileWithDiagnostics(new PipelineOptions
         {
             ProjectDirectory = directory,
@@ -595,96 +698,32 @@ public static class Program
             ConfigurationOverride = "Release",
         }, error);
         if (!result.Success) return 1;
-        var selfContained = manifest.PublishSelfContained || parsed.Has("--self-contained");
-        var runtime = parsed.Get("--runtime") ?? manifest.PublishRuntime;
-        if (parsed.Has("--self-contained=false")) selfContained = false;
+        if (verbose) PrintCompileSummary(result, output);
+
         var publishDirectory = parsed.Get("-o") ?? parsed.Get("--output");
-        var outputDirectory = Path.GetFullPath(publishDirectory ?? Path.Combine(directory, "publish"));
-        Directory.CreateDirectory(outputDirectory);
-
-        var stagingDirectory = Path.Combine(directory, "obj", "publish", result.AssemblyName);
+        var defaultOutput = runtime is null ? Path.Combine(directory, "publish") : Path.Combine(directory, "publish", runtime);
+        var outputDirectory = Path.GetFullPath(publishDirectory ?? defaultOutput);
+        var variant = (singleFile ? "-single" : "") + (aot ? "-aot" : "");
+        var stagingDirectory = Path.Combine(directory, "obj", "publish", result.AssemblyName, "Release", (runtime ?? "portable") + variant);
         if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
-        Directory.CreateDirectory(stagingDirectory);
-        File.WriteAllText(Path.Combine(stagingDirectory, "Program.cs"), result.GeneratedSource);
 
-        var runtimeAssembly = CompilerPipeline.RuntimeAssemblyPath;
-        var references = new StringBuilder();
-        references.AppendLine($"    <Reference Include=\"Veyra.Runtime\"><HintPath>{SecurityElement.Escape(runtimeAssembly)}</HintPath></Reference>");
-        foreach (var reference in result.References)
-        {
-            var name = Path.GetFileNameWithoutExtension(reference);
-            references.AppendLine($"    <Reference Include=\"{SecurityElement.Escape(name)}\"><HintPath>{SecurityElement.Escape(reference)}</HintPath></Reference>");
-        }
-        var projectFile = Path.Combine(stagingDirectory, result.AssemblyName + ".csproj");
-        var projectXml =
-            "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +
-            "  <PropertyGroup>\n" +
-            "    <OutputType>Exe</OutputType>\n" +
-            $"    <TargetFramework>{manifest.TargetFramework}</TargetFramework>\n" +
-            $"    <AssemblyName>{SecurityElement.Escape(result.AssemblyName)}</AssemblyName>\n" +
-            "    <Nullable>disable</Nullable>\n" +
-            "    <ImplicitUsings>disable</ImplicitUsings>\n" +
-            "    <LangVersion>latest</LangVersion>\n" +
-            "    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n" +
-            "    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n" +
-            "    <InvariantGlobalization>true</InvariantGlobalization>\n" +
-            "    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>\n" +
-            "    <NoWarn>CS0168;CS0219;CS0414;CS0649;CS1998;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS0162</NoWarn>\n" +
-            "  </PropertyGroup>\n" +
-            "  <ItemGroup>\n" +
-            "    <Compile Include=\"Program.cs\" />\n" +
-            references +
-            "  </ItemGroup>\n" +
-            "</Project>\n";
-        File.WriteAllText(projectFile, projectXml);
-
-        var host = DotNetManager.ResolveDotNetHost(directory);
-        var startInfo = new ProcessStartInfo(host)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WorkingDirectory = stagingDirectory,
-        };
-        startInfo.ArgumentList.Add("publish");
-        startInfo.ArgumentList.Add(projectFile);
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add("Release");
-        startInfo.ArgumentList.Add("-o");
-        startInfo.ArgumentList.Add(outputDirectory);
-        if (!string.IsNullOrWhiteSpace(runtime))
-        {
-            startInfo.ArgumentList.Add("-r");
-            startInfo.ArgumentList.Add(runtime!);
-        }
-        startInfo.ArgumentList.Add("--self-contained");
-        startInfo.ArgumentList.Add(selfContained ? "true" : "false");
         output.WriteLine($"Publishing {result.AssemblyName}...");
-        try
+        var options = new SdkBuildOptions
         {
-            using var process = Process.Start(startInfo);
-            if (process is null)
-            {
-                error.WriteLine($"error VEY5441: Cannot start '{host}'.");
-                return 1;
-            }
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            if (process.ExitCode != 0)
-            {
-                error.WriteLine($"error VEY5441: dotnet publish failed (exit code {process.ExitCode}).");
-                if (!string.IsNullOrWhiteSpace(stderr)) error.WriteLine(stderr.Trim());
-                if (!string.IsNullOrWhiteSpace(stdout)) error.WriteLine(stdout.Trim());
-                return 1;
-            }
-        }
-        catch (Exception ex)
-        {
-            error.WriteLine($"error VEY5441: Cannot run dotnet publish: {ex.Message}");
-            return 1;
-        }
-        output.WriteLine($"Published {result.AssemblyName} to {outputDirectory}");
+            Configuration = "Release",
+            OutputDirectory = outputDirectory,
+            StagingDirectory = stagingDirectory,
+            RuntimeIdentifier = runtime,
+            SelfContained = selfContained,
+            SingleFile = singleFile,
+            Aot = aot,
+            Publish = true,
+            Optimize = true,
+        };
+        if (!SdkBuild.Execute(result, manifest, options, output, error, out _)) return 1;
+        var hostPath = SdkBuild.HostExecutablePath(outputDirectory, result.AssemblyName, runtime);
+        var mode = (selfContained ? "self-contained" : "framework-dependent") + (singleFile ? ", single-file" : "") + (aot ? ", Native AOT" : "");
+        output.WriteLine($"Published {result.AssemblyName} ({runtime ?? "portable"}, {mode}) -> {hostPath}");
         return 0;
     }
 
@@ -891,7 +930,7 @@ public static class Program
             "remove" => "Usage: veyra remove <Package>\nRemoves a package dependency.",
             "restore" => "Usage: veyra restore\nRestores all package dependencies from veyra.toml.",
             "update" => "Usage: veyra update [Package]\nUpdates one or all package dependencies to the newest matching version.",
-            "publish" => "Usage: veyra publish [--runtime <rid>] [--self-contained] [-o <dir>]\nPublishes with dotnet publish.",
+            "publish" => "Usage: veyra publish [--runtime <rid>] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]\nPublishes with dotnet publish into publish/<rid>/ by default.",
             "setup" => "Usage: veyra setup vscode|zed\nWrites editor configuration for Veyra projects.",
             "profile" => "Usage: veyra profile list|install <name|path>|create <name> [--extends <base>]|use <name>",
             "dotnet" => "Usage: veyra dotnet install [version] | path [dir] | bin --file <path>|--folder <dir> | remove [version] | list | info | use <version> | detect",
@@ -915,7 +954,7 @@ public static class Program
         output.WriteLine("  clean                        Remove build outputs");
         output.WriteLine("  transpile [-o <path>]        Print or write the generated C#");
         output.WriteLine("  format [--check]             Format source files");
-        output.WriteLine("  publish [--runtime <rid>]    Publish with dotnet publish");
+        output.WriteLine("  publish [--runtime <rid>]    Publish for win-x64, win-arm64, linux-x64, linux-arm64, osx-x64, osx-arm64");
         output.WriteLine("  setup vscode|zed             Write editor configuration");
         output.WriteLine();
         output.WriteLine("Package commands:");

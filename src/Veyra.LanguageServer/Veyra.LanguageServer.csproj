@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Veyra.LanguageServer</RootNamespace>
+    <AssemblyName>Veyra.LanguageServer</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Veyra.Core\Veyra.Core.csproj" />
+    <ProjectReference Include="..\Veyra.Lexer\Veyra.Lexer.csproj" />
+    <ProjectReference Include="..\Veyra.Profiles\Veyra.Profiles.csproj" />
+    <ProjectReference Include="..\Veyra.Parser\Veyra.Parser.csproj" />
+    <ProjectReference Include="..\Veyra.Semantics\Veyra.Semantics.csproj" />
+    <ProjectReference Include="..\Veyra.Cli\Veyra.Cli.csproj" />
+  </ItemGroup>
+</Project>

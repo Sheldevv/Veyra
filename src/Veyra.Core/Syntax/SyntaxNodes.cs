@@ -29,6 +29,8 @@ public enum ImportKind
     DotNetNamespace,
     /// <summary><c>import "raylib.h" @link("raylib")</c></summary>
     NativeLibrary,
+    /// <summary><c>import "utils.vey"</c></summary>
+    LocalFile,
 }
 
 public sealed class ImportDirective : SyntaxNode
@@ -110,10 +112,19 @@ public sealed class FunctionTypeNode : TypeNode
 // Declarations
 // ---------------------------------------------------------------------------
 
+/// <summary>Access level of a declaration. The default for top-level declarations is <see cref="Internal"/>.</summary>
+public enum Visibility
+{
+    Private,
+    Internal,
+    Public,
+}
+
 public abstract class Declaration : SyntaxNode
 {
     public string Name { get; }
     public SourceSpan NameSpan { get; }
+    public Visibility Visibility { get; set; } = Visibility.Internal;
 
     protected Declaration(string name, SourceSpan nameSpan, SourceSpan span) : base(span)
     {
@@ -143,6 +154,7 @@ public sealed class FunctionDeclaration : Declaration
     public BlockStatement? BlockBody { get; set; }
     public Expression? ExpressionBody { get; set; }
     public bool IsOverride { get; set; }
+    public bool IsStatic { get; set; }
 
     public bool HasBody => BlockBody is not null || ExpressionBody is not null;
 
@@ -156,6 +168,8 @@ public sealed class FieldDeclaration : SyntaxNode
     public TypeNode? Type { get; set; }
     public Expression? Initializer { get; set; }
     public bool IsConst { get; set; }
+    public Visibility Visibility { get; set; } = Visibility.Internal;
+    public bool IsStatic { get; set; }
 
     public FieldDeclaration(string name, SourceSpan nameSpan, TypeNode? type, Expression? initializer, SourceSpan span) : base(span)
     {
@@ -198,6 +212,14 @@ public sealed class EnumMemberDeclaration : SyntaxNode
         NameSpan = nameSpan;
         Value = value;
     }
+}
+
+/// <summary>A <c>namespace A.B { ... }</c> block. Nested namespaces are flattened into qualified names.</summary>
+public sealed class NamespaceDeclaration : Declaration
+{
+    public List<Declaration> Declarations { get; } = new();
+
+    public NamespaceDeclaration(string name, SourceSpan nameSpan, SourceSpan span) : base(name, nameSpan, span) { }
 }
 
 public sealed class EnumDeclaration : Declaration
@@ -557,6 +579,11 @@ public enum AssignmentOperator
     MultiplyAssign,
     DivideAssign,
     ModuloAssign,
+    BitAndAssign,
+    BitOrAssign,
+    XorAssign,
+    ShiftLeftAssign,
+    ShiftRightAssign,
 }
 
 public sealed class AssignmentExpression : Expression

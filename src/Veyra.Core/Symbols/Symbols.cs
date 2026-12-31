@@ -14,6 +14,8 @@ public abstract class Symbol
 {
     public string Name { get; }
     public SourceSpan Span { get; }
+    /// <summary>Visibility of the declaration. Private symbols are visible only in their source file.</summary>
+    public Visibility Visibility { get; set; } = Visibility.Internal;
 
     protected Symbol(string name, SourceSpan span)
     {
@@ -52,6 +54,7 @@ public sealed class FieldSymbol : Symbol
 {
     public VeyraType Type { get; set; } = PrimitiveType.Void;
     public bool IsConst { get; set; }
+    public bool IsStatic { get; set; }
     public Expression? Initializer { get; set; }
     public TypeSymbol? Owner { get; set; }
     /// <summary>True when the field was created from a primary constructor parameter.</summary>
@@ -68,8 +71,16 @@ public abstract class TypeSymbol : Symbol
     public List<FieldSymbol> Fields { get; } = new();
     public List<FunctionSymbol> Methods { get; } = new();
     public SourceSpan NameSpan { get; }
+    /// <summary>The user-declared namespace that contains this type, or null for the global namespace.</summary>
+    public string? Namespace { get; set; }
+    /// <summary>The C# type name generated for this symbol (unique across namespaces).</summary>
+    public string CSharpTypeName { get; set; }
 
-    protected TypeSymbol(string name, SourceSpan nameSpan, SourceSpan span) : base(name, span) => NameSpan = nameSpan;
+    protected TypeSymbol(string name, SourceSpan nameSpan, SourceSpan span) : base(name, span)
+    {
+        NameSpan = nameSpan;
+        CSharpTypeName = name;
+    }
 
     public virtual IEnumerable<FieldSymbol> AllFields() => Fields;
 }
@@ -192,7 +203,12 @@ public sealed class FunctionSymbol : Symbol
     public VeyraType ReturnType { get; set; } = PrimitiveType.Void;
     public bool IsReturnTypeExplicit { get; set; }
     public bool IsOverride { get; set; }
+    public bool IsStatic { get; set; }
     public bool IsMethod { get; set; }
+    /// <summary>The user-declared namespace of a top-level function, or null for the global namespace.</summary>
+    public string? Namespace { get; set; }
+    /// <summary>The C# name of the generated method (mangled for namespace functions).</summary>
+    public string CSharpName { get; set; }
     public TypeSymbol? Owner { get; set; }
     public BuiltinFunctionKind BuiltinKind { get; set; } = BuiltinFunctionKind.None;
     /// <summary>For std built-ins: the C# method name in Veyra.Runtime.Std.</summary>
@@ -203,7 +219,10 @@ public sealed class FunctionSymbol : Symbol
     public string? NativeClass { get; set; }
     public bool HasBody => Declaration?.HasBody ?? (BuiltinKind != BuiltinFunctionKind.None || IsNative);
 
-    public FunctionSymbol(string name, SourceSpan span) : base(name, span) { }
+    public FunctionSymbol(string name, SourceSpan span) : base(name, span)
+    {
+        CSharpName = name;
+    }
 
     public string SignatureText()
     {

@@ -247,6 +247,76 @@ public static class VeyraRuntime
         throw DynamicError($"Cannot compare values of type '{left.GetType().Name}' and '{right.GetType().Name}'.");
     }
 
+    public static object? BitAnd(object? left, object? right) => DynamicBitwise(left, right, "&", static (a, b) => a & b);
+
+    public static object? BitOr(object? left, object? right) => DynamicBitwise(left, right, "|", static (a, b) => a | b);
+
+    public static object? Xor(object? left, object? right) => DynamicBitwise(left, right, "^", static (a, b) => a ^ b);
+
+    public static object? ShiftLeft(object? left, object? right) => DynamicShift(left, right, "<<", static (a, b) => a << (int)b);
+
+    public static object? ShiftRight(object? left, object? right) => DynamicShift(left, right, ">>", static (a, b) => a >> (int)b);
+
+    public static object? BitwiseNot(object? value)
+    {
+        if (value is null) throw DynamicError("Cannot apply '~' to null.");
+        if (!IsIntegral(value))
+            throw DynamicError($"Operator '~' requires an integer value, not '{value.GetType().Name}'.");
+        return ~ToInt64(value);
+    }
+
+    private delegate long BitwiseOperation(long left, long right);
+
+    private static object? DynamicBitwise(object? left, object? right, string op, BitwiseOperation operation)
+    {
+        RequireNonNull(left, right, op);
+        if (!IsIntegral(left) || !IsIntegral(right))
+            throw DynamicError($"Operator '{op}' requires integer values, not '{left.GetType().Name}' and '{right.GetType().Name}'.");
+        return operation(ToInt64(left), ToInt64(right));
+    }
+
+    private static object? DynamicShift(object? left, object? right, string op, BitwiseOperation operation)
+    {
+        RequireNonNull(left, right, op);
+        if (!IsIntegral(left) || !IsIntegral(right))
+            throw DynamicError($"Operator '{op}' requires integer values, not '{left.GetType().Name}' and '{right.GetType().Name}'.");
+        var count = ToInt64(right);
+        if (count < 0 || count > 63)
+            throw DynamicError($"Shift count {count} is out of range. Use a value from 0 to 63.");
+        return operation(ToInt64(left), count);
+    }
+
+    /// <summary>Applies a compound assignment to a dynamic index and stores the result. The target and index are evaluated once by the caller.</summary>
+    public static object? CompoundIndex(object? target, object? index, string op, object? value)
+    {
+        var current = GetIndex(target, index);
+        var updated = op switch
+        {
+            "Add" => Add(current, value),
+            "Subtract" => Subtract(current, value),
+            "Multiply" => Multiply(current, value),
+            "Divide" => Divide(current, value),
+            "Modulo" => Modulo(current, value),
+            "BitAnd" => BitAnd(current, value),
+            "BitOr" => BitOr(current, value),
+            "Xor" => Xor(current, value),
+            "ShiftLeft" => ShiftLeft(current, value),
+            "ShiftRight" => ShiftRight(current, value),
+            _ => throw DynamicError($"Unknown compound assignment operator '{op}'."),
+        };
+        SetIndex(target, index, updated);
+        return updated;
+    }
+
+    /// <summary>Applies ++ or -- to a dynamic index. With <paramref name="isPrefix"/> false, returns the value before the change.</summary>
+    public static object? IncrementIndex(object? target, object? index, bool isIncrement, bool isPrefix)
+    {
+        var current = GetIndex(target, index);
+        var updated = isIncrement ? Add(current, 1) : Subtract(current, 1);
+        SetIndex(target, index, updated);
+        return isPrefix ? updated : current;
+    }
+
     private static bool IsNumericValue(object value) => IsIntegral(value) || IsFloating(value);
 
     private static void RequireNonNull(object? left, object? right, string op)
@@ -312,13 +382,16 @@ public static class VeyraRuntime
             case null:
                 throw new VeyraError("Cannot index null.");
             case Array a:
-                a.SetValue(value, i);
+                try { a.SetValue(value, i); }
+                catch (InvalidCastException) { throw new VeyraError($"Cannot store a value of type '{value?.GetType().Name ?? "null"}' in an array of '{a.GetType().GetElementType()?.Name}'."); }
                 return;
             case VeyraDynamicList l:
                 l[i] = value;
                 return;
             case IList list:
-                list[i] = value;
+                try { list[i] = value; }
+                catch (InvalidCastException) { throw new VeyraError($"Cannot store a value of type '{value?.GetType().Name ?? "null"}' in a list that does not accept that type."); }
+                catch (ArgumentException) { throw new VeyraError($"Cannot store a value of type '{value?.GetType().Name ?? "null"}' in a list that does not accept that type."); }
                 return;
             default:
                 throw new VeyraError($"Cannot assign to an index of type '{target.GetType().Name}'.");

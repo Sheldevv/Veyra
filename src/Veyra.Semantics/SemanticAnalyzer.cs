@@ -46,6 +46,10 @@ public sealed partial class SemanticAnalyzer
     private readonly HashSet<FieldSymbol> _explicitFields = new();
     private readonly Dictionary<VariableDeclarationStatement, VariableSymbol> _globalStatements = new();
     private readonly Stack<FunctionContext> _contextStack = new();
+    private readonly HashSet<string> _declaredNamespaces = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _importedNamespaces = new(StringComparer.Ordinal);
+    private readonly Dictionary<Declaration, string> _declarationNamespaces = new();
+    private string _currentNamespace = "";
     private Scope _currentScope = null!;
     private bool _stdImported;
 
@@ -74,6 +78,8 @@ public sealed partial class SemanticAnalyzer
         public VeyraType? ExpectedReturnType { get; set; }
         public bool InTopLevel { get; set; }
         public bool IsFieldInitializer { get; set; }
+        public bool IsStatic { get; set; }
+        public string Namespace { get; set; } = "";
         public bool IsLambda { get; set; }
         public LambdaExpression? Lambda { get; set; }
         public List<(VeyraType Type, SourceSpan Span)> ReturnTypes { get; } = new();
@@ -184,6 +190,21 @@ public sealed partial class SemanticAnalyzer
 
     private void Warning(string code, string message, SourceSpan span) => _diagnostics.Warning(code, message, span);
 
+    /// <summary>Returns true when <paramref name="symbol"/> can be used from the source file of <paramref name="use"/>.</summary>
+    private bool CheckAccessible(Symbol symbol, SourceSpan use)
+    {
+        if (symbol.Visibility != Visibility.Private) return true;
+        if (string.Equals(symbol.Span.FilePath, use.FilePath, StringComparison.Ordinal)) return true;
+        var owner = string.IsNullOrEmpty(symbol.Span.FilePath) ? "its module" : $"'{Path.GetFileName(symbol.Span.FilePath)}'";
+        Error("VEY3006", $"'{symbol.Name}' is private to {owner} and cannot be accessed from this file.", use);
+        return false;
+    }
+
+    private bool TryAddAccessibleField(MemberAccessExpression member, FieldSymbol field)
+    {
+        return CheckAccessible(field, member.MemberSpan);
+    }
+
     // -----------------------------------------------------------------------
     // Imports
     // -----------------------------------------------------------------------
@@ -206,9 +227,13 @@ public sealed partial class SemanticAnalyzer
                 case ImportKind.DotNetNamespace:
                     if (!_namespaces.Contains(import.Target)) _namespaces.Add(import.Target);
                     if (!_model.DotNetNamespaces.Contains(import.Target)) _model.DotNetNamespaces.Add(import.Target);
+                    _importedNamespaces.Add(import.Target);
                     break;
                 case ImportKind.NativeLibrary:
                     LoadNativeHeader(import, resolved);
+                    break;
+                case ImportKind.LocalFile:
+                    // Local file imports are resolved into the module graph by the compiler pipeline.
                     break;
             }
             _model.Imports.Add(resolved);
@@ -319,38 +344,58 @@ public sealed partial class SemanticAnalyzer
     // Type declarations
     // -----------------------------------------------------------------------
 
+    private static string MangleNamespace(string ns) =>
+        "__ns_" + string.Concat(ns.Select(c => char.IsLetterOrDigit(c) ? c : '_')) + "__";
+
+    private static string MangleTypeName(string ns, string name) => MangleNamespace(ns) + name;
+
+    private static string MangleFunctionName(string ns, string name) => MangleNamespace(ns) + name;
+
     private void CollectTypeShells()
     {
-        foreach (var decl in _unit.Declarations)
+        CollectTypeShells(_unit.Declarations, "");
+    }
+
+    private void CollectTypeShells(IEnumerable<Declaration> declarations, string ns)
+    {
+        foreach (var decl in declarations)
         {
+            if (decl is NamespaceDeclaration namespaceDecl)
+            {
+                _declaredNamespaces.Add(namespaceDecl.Name);
+                CollectTypeShells(namespaceDecl.Declarations, namespaceDecl.Name);
+                continue;
+            }
+            var prefix = ns.Length == 0 ? "" : MangleNamespace(ns);
+            _declarationNamespaces[decl] = ns;
             switch (decl)
             {
                 case ClassDeclaration c:
                 {
                     if (ValidateTypeName(c.Name, c.NameSpan))
                     {
-                        var symbol = new ClassSymbol(c.Name, c.NameSpan, c, c.Span);
+                        var symbol = new ClassSymbol(c.Name, c.NameSpan, c, c.Span) { Visibility = c.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + c.Name };
                         _types[c.Name] = symbol;
                         _model.Classes.Add(symbol);
                         _model.Symbols[c] = symbol;
                     }
                     break;
                 }
-                case StructDeclaration s:
+                case StructDeclaration st:
                 {
-                    if (ValidateTypeName(s.Name, s.NameSpan))
+                    if (ValidateTypeName(st.Name, st.NameSpan))
                     {
-                        var symbol = new StructSymbol(s.Name, s.NameSpan, s, s.Span);
-                        _types[s.Name] = symbol;
+                        var symbol = new StructSymbol(st.Name, st.NameSpan, st, st.Span) { Visibility = st.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + st.Name };
+                        _types[st.Name] = symbol;
                         _model.Structs.Add(symbol);
-                        _model.Symbols[s] = symbol;
+                        _model.Symbols[st] = symbol;
                     }
                     break;
                 }
                 case EnumDeclaration e:
                 {
                     if (!ValidateTypeName(e.Name, e.NameSpan)) break;
-                    var symbol = new EnumSymbol(e.Name, e.NameSpan, e, e.Span);
+                    var symbol = new EnumSymbol(e.Name, e.NameSpan, e, e.Span) { Visibility = e.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + e.Name };
                     _types[e.Name] = symbol;
                     _model.Enums.Add(symbol);
                     _model.Symbols[e] = symbol;
@@ -359,6 +404,31 @@ public sealed partial class SemanticAnalyzer
                 }
             }
         }
+    }
+
+    /// <summary>Finds a type by its namespace-qualified name such as <c>MyGame.Math.Player</c>.</summary>
+    private TypeSymbol? ResolveQualifiedTypeSymbol(string qualifiedName)
+    {
+        var lastDot = qualifiedName.LastIndexOf('.');
+        if (lastDot <= 0 || lastDot == qualifiedName.Length - 1) return null;
+        var ns = qualifiedName[..lastDot];
+        var simple = qualifiedName[(lastDot + 1)..];
+        return _types.TryGetValue(simple, out var symbol) && symbol.Namespace == ns ? symbol : null;
+    }
+
+    /// <summary>Functions visible by simple name from the current namespace: same namespace, imported namespaces, then global.</summary>
+    private List<FunctionSymbol> LookupFunctions(string simpleName)
+    {
+        if (!_functionsByName.TryGetValue(simpleName, out var all) || all.Count == 0) return new List<FunctionSymbol>();
+        var current = _currentNamespace;
+        var result = new List<FunctionSymbol>();
+        foreach (var fn in all)
+        {
+            var ns = fn.Namespace ?? "";
+            if (ns.Length == 0 || ns == current || _importedNamespaces.Contains(ns)) result.Add(fn);
+        }
+        // Prefer the innermost scope: current namespace first, then imported namespaces, then global functions.
+        return result.OrderBy(f => (f.Namespace ?? "").Length == 0 ? 2 : (f.Namespace == current ? 0 : 1)).ToList();
     }
 
     private bool ValidateTypeName(string name, SourceSpan span)
@@ -432,6 +502,7 @@ public sealed partial class SemanticAnalyzer
     {
         foreach (var cls in _model.Classes)
         {
+            _currentNamespace = cls.Namespace ?? "";
             var baseNode = cls.Declaration.BaseType;
             if (baseNode is null) continue;
             var resolved = ResolveTypeReferenceName(baseNode);
@@ -464,6 +535,7 @@ public sealed partial class SemanticAnalyzer
                 Error("VEY3039", $"Base type of class '{cls.Name}' must be a class, not '{resolved.DisplayName}'.", baseNode.Span);
             }
         }
+        _currentNamespace = "";
     }
 
     private static bool HasInheritanceCycle(ClassSymbol cls)
@@ -489,23 +561,48 @@ public sealed partial class SemanticAnalyzer
     private void BuildMembersAndSignatures()
     {
         foreach (var cls in _model.Classes)
-            BuildClassMembers(cls);
-        foreach (var st in _model.Structs)
-            BuildStructMembers(st);
-
-        foreach (var decl in _unit.Declarations.OfType<FunctionDeclaration>())
         {
-            var fn = CreateFunctionSymbol(decl, isMethod: false, owner: null, out _);
-            if (fn is null) continue;
-            AddFunctionSymbol(fn, decl.NameSpan);
+            _currentNamespace = cls.Namespace ?? "";
+            BuildClassMembers(cls);
         }
+        foreach (var st in _model.Structs)
+        {
+            _currentNamespace = st.Namespace ?? "";
+            BuildStructMembers(st);
+        }
+        _currentNamespace = "";
+        CollectFunctionDeclarations(_unit.Declarations);
         foreach (var fn in _model.Functions)
             _model.FunctionExpressionBodies[fn] = fn.Declaration?.ExpressionBody;
     }
 
+    private void CollectFunctionDeclarations(IEnumerable<Declaration> declarations)
+    {
+        foreach (var decl in declarations)
+        {
+            if (decl is NamespaceDeclaration namespaceDecl)
+            {
+                CollectFunctionDeclarations(namespaceDecl.Declarations);
+                continue;
+            }
+            if (decl is not FunctionDeclaration functionDecl) continue;
+            var ns = _declarationNamespaces.TryGetValue(functionDecl, out var mapped) ? mapped : "";
+            _currentNamespace = ns;
+            var fn = CreateFunctionSymbol(functionDecl, isMethod: false, owner: null, out _);
+            _currentNamespace = "";
+            if (fn is null) continue;
+            if (ns.Length > 0)
+            {
+                fn.Namespace = ns;
+                fn.CSharpName = MangleFunctionName(ns, fn.Name);
+            }
+            AddFunctionSymbol(fn, functionDecl.NameSpan);
+        }
+    }
+
     private void AddFunctionSymbol(FunctionSymbol fn, SourceSpan span)
     {
-        if (_types.TryGetValue(fn.Name, out var existingType))
+        if (_types.TryGetValue(fn.Name, out var existingType) && (existingType.Namespace ?? "") == (fn.Namespace ?? ""))
         {
             Error("VEY3003", $"'{fn.Name}' is already declared as a type and cannot be used as a function name.", span);
             return;
@@ -517,10 +614,12 @@ public sealed partial class SemanticAnalyzer
         }
         foreach (var existing in list)
         {
-            if (existing.Parameters.Count == fn.Parameters.Count &&
+            if ((existing.Namespace ?? "") == (fn.Namespace ?? "") &&
+                existing.Parameters.Count == fn.Parameters.Count &&
                 existing.Parameters.Zip(fn.Parameters).All(p => p.First.Type.Equals(p.Second.Type)))
             {
-                Error("VEY3003", $"Function '{fn.Name}' is already declared with the same parameter types.", span);
+                var where = string.IsNullOrEmpty(fn.Namespace) ? "" : $" in namespace '{fn.Namespace}'";
+                Error("VEY3003", $"Function '{fn.Name}'{where} is already declared with the same parameter types.", span);
                 return;
             }
         }
@@ -568,6 +667,8 @@ public sealed partial class SemanticAnalyzer
                 Owner = cls,
                 Declaration = f,
                 IsConst = f.IsConst,
+                IsStatic = f.IsStatic,
+                Visibility = f.Visibility,
             };
             cls.Fields.Add(field);
             _model.Symbols[f] = field;
@@ -627,6 +728,8 @@ public sealed partial class SemanticAnalyzer
                 Owner = st,
                 Declaration = f,
                 IsConst = f.IsConst,
+                IsStatic = f.IsStatic,
+                Visibility = f.Visibility,
             };
             st.Fields.Add(field);
             _model.Symbols[f] = field;
@@ -672,7 +775,12 @@ public sealed partial class SemanticAnalyzer
             IsMethod = isMethod,
             Owner = owner,
             IsOverride = decl.IsOverride,
+            IsStatic = decl.IsStatic,
+            Visibility = decl.Visibility,
+            Namespace = isMethod ? owner?.Namespace : (_currentNamespace.Length > 0 ? _currentNamespace : null),
         };
+        if (!isMethod && owner is null && _currentNamespace.Length == 0) fn.Namespace = null;
+        if (isMethod && owner?.Namespace is { Length: > 0 } ownerNamespace) fn.CSharpName = MangleFunctionName(ownerNamespace, fn.Name);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var p in decl.Parameters)
         {
@@ -719,7 +827,8 @@ public sealed partial class SemanticAnalyzer
                 _model.ImplicitAssignments[decl] = existingGlobal;
                 continue;
             }
-            if (_globalsByName.ContainsKey(decl.Name) || _types.ContainsKey(decl.Name) || _functionsByName.ContainsKey(decl.Name))
+            if (_globalsByName.ContainsKey(decl.Name) || _types.ContainsKey(decl.Name) ||
+                (_functionsByName.TryGetValue(decl.Name, out var sameNameFunctions) && sameNameFunctions.Any(f => string.IsNullOrEmpty(f.Namespace))))
             {
                 Error("VEY3003", $"'{decl.Name}' is already declared.", decl.NameSpan);
                 continue;
@@ -807,7 +916,7 @@ public sealed partial class SemanticAnalyzer
 
     private void CheckTypeFieldInitializers(TypeSymbol owner, List<FieldSymbol> fields, bool isStruct)
     {
-        var context = new FunctionContext { OwnerType = owner, OwnerClass = owner as ClassSymbol, IsFieldInitializer = true };
+        var context = new FunctionContext { OwnerType = owner, OwnerClass = owner as ClassSymbol, IsFieldInitializer = true, Namespace = owner.Namespace ?? "" };
         PushScope();
         // Primary constructor parameters are in scope for field initializers (emitted inside the constructor).
         if (owner is ClassSymbol cls)
@@ -820,6 +929,7 @@ public sealed partial class SemanticAnalyzer
         {
             if (field.IsConstructorParameter && field.Declaration is null) continue;
             if (field.Initializer is null) continue;
+            context.IsStatic = field.IsStatic;
             if (_explicitFields.Contains(field))
             {
                 CheckAssignable(field.Initializer, field.Type, out _);
@@ -967,7 +1077,14 @@ public sealed partial class SemanticAnalyzer
         var decl = fn.Declaration!;
         var owner = fn.Owner;
         var ownerClass = owner as ClassSymbol;
-        var context = new FunctionContext { Function = fn, OwnerType = owner, OwnerClass = ownerClass };
+        var context = new FunctionContext
+        {
+            Function = fn,
+            OwnerType = owner,
+            OwnerClass = ownerClass,
+            IsStatic = fn.IsStatic,
+            Namespace = fn.Namespace ?? fn.Owner?.Namespace ?? "",
+        };
 
         if (fn.IsOverride && ownerClass is not null)
         {
@@ -1152,15 +1269,16 @@ public sealed partial class SemanticAnalyzer
         if (HasContext)
         {
             var owner = CurrentContext.OwnerType;
+            var isStaticContext = CurrentContext.IsStatic;
             if (owner is ClassSymbol cls)
             {
                 var field = cls.FindField(name);
-                if (field is not null) return field;
+                if (field is not null && (!isStaticContext || field.IsStatic)) return field;
             }
             else if (owner is StructSymbol st)
             {
                 var field = st.FindField(name);
-                if (field is not null) return field;
+                if (field is not null && (!isStaticContext || field.IsStatic)) return field;
             }
         }
         for (var scope = _currentScope; scope is not null; scope = scope.Parent)
@@ -1218,7 +1336,16 @@ public sealed partial class SemanticAnalyzer
             case NamedTypeNode named:
             {
                 if (PrimitiveType.FromName(named.Name) is { } primitive) return primitive;
-                if (_types.TryGetValue(named.Name, out var typeSymbol)) return typeSymbol.Type;
+                if (_types.TryGetValue(named.Name, out var typeSymbol))
+                {
+                    if (!CheckAccessible(typeSymbol, named.Span)) return ErrorType.Instance;
+                    return typeSymbol.Type;
+                }
+                if (named.Name.Contains('.') && ResolveQualifiedTypeSymbol(named.Name) is { } qualifiedType)
+                {
+                    if (!CheckAccessible(qualifiedType, named.Span)) return ErrorType.Instance;
+                    return qualifiedType.Type;
+                }
                 if (!named.Name.Contains('.'))
                 {
                     if (_nativeStructs.ContainsKey(named.Name) || _nativeEnums.ContainsKey(named.Name))

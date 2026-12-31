@@ -704,6 +704,7 @@ public sealed class Lexer
         var col = _col;
         var c = _text[_pos];
         var next = Peek(1);
+        var next2 = Peek(2);
 
         TokenKind kind;
         var length = 1;
@@ -756,23 +757,28 @@ public sealed class Lexer
                 break;
             case '<':
                 if (next == '=') { kind = TokenKind.LessEqual; length = 2; }
-                else if (next == '<') { kind = TokenKind.LessLess; length = 2; }
+                else if (next == '<') { kind = next2 == '=' ? TokenKind.LessLessEquals : TokenKind.LessLess; length = next2 == '=' ? 3 : 2; }
                 else kind = TokenKind.Less;
                 break;
             case '>':
                 if (next == '=') { kind = TokenKind.GreaterEqual; length = 2; }
-                else if (next == '>') { kind = TokenKind.GreaterGreater; length = 2; }
+                else if (next == '>') { kind = next2 == '=' ? TokenKind.GreaterGreaterEquals : TokenKind.GreaterGreater; length = next2 == '=' ? 3 : 2; }
                 else kind = TokenKind.Greater;
                 break;
             case '&':
                 if (next == '&') { kind = TokenKind.AmpAmp; length = 2; }
+                else if (next == '=') { kind = TokenKind.AmpEquals; length = 2; }
                 else kind = TokenKind.Amp;
                 break;
             case '|':
                 if (next == '|') { kind = TokenKind.PipePipe; length = 2; }
+                else if (next == '=') { kind = TokenKind.PipeEquals; length = 2; }
                 else kind = TokenKind.Pipe;
                 break;
-            case '^': kind = TokenKind.Caret; break;
+            case '^':
+                if (next == '=') { kind = TokenKind.CaretEquals; length = 2; }
+                else kind = TokenKind.Caret;
+                break;
             default:
             {
                 var span = new SourceSpan(_source.FilePath, start, 1, line, col);

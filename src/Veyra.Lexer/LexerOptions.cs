@@ -54,7 +54,7 @@ public static class VeyraKeywords
         "const", "fn", "return", "if", "else", "while", "for", "in", "loop", "break", "continue",
         "class", "extends", "override", "struct", "enum", "self", "super", "import", "as",
         "switch", "case", "default", "match", "try", "catch", "finally", "throw", "new",
-        "true", "false", "null",
+        "true", "false", "null", "public", "private", "internal", "static", "namespace",
     };
 
     public static bool IsKeyword(string text) => Default.Contains(text);

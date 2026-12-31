@@ -1,0 +1,222 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Veyra",
+  "scopeName": "source.veyra",
+  "fileTypes": ["vey"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#multiline-strings" },
+    { "include": "#interpolated-strings" },
+    { "include": "#strings" },
+    { "include": "#characters" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#modifiers" },
+    { "include": "#types" },
+    { "include": "#function-calls" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.veyra",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.veyra",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.veyra",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "multiline-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.veyra",
+          "begin": "\"\"\"",
+          "end": "\"\"\""
+        }
+      ]
+    },
+    "interpolated-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.backtick.veyra",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            {
+              "name": "meta.interpolation.veyra",
+              "begin": "\\$\\{",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.veyra" } },
+              "end": "\\}",
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.veyra" } },
+              "patterns": [
+                { "include": "source.veyra" }
+              ]
+            },
+            {
+              "name": "constant.character.escape.veyra",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.veyra",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.veyra", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "characters": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.veyra",
+          "match": "'(?:\\\\.|[^'\\\\])'"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.veyra", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.binary.veyra", "match": "\\b0[bB][01_]+\\b" },
+        { "name": "constant.numeric.float.veyra", "match": "\\b\\d[\\d_]*\\.\\d[\\d_]*(?:[eE][+-]?\\d+)?\\b" },
+        { "name": "constant.numeric.integer.veyra", "match": "\\b\\d[\\d_]*\\b" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "name": "meta.function.veyra",
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "storage.type.function.veyra" },
+            "2": { "name": "entity.name.function.veyra" }
+          }
+        },
+        {
+          "name": "meta.class.veyra",
+          "match": "\\b(class)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.veyra" },
+            "2": { "name": "entity.name.type.class.veyra" }
+          }
+        },
+        {
+          "name": "meta.struct.veyra",
+          "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.struct.veyra" },
+            "2": { "name": "entity.name.type.struct.veyra" }
+          }
+        },
+        {
+          "name": "meta.enum.veyra",
+          "match": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.enum.veyra" },
+            "2": { "name": "entity.name.type.enum.veyra" }
+          }
+        },
+        {
+          "name": "meta.namespace.veyra",
+          "match": "\\b(namespace)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.namespace.veyra" },
+            "2": { "name": "entity.name.namespace.veyra" }
+          }
+        },
+        {
+          "name": "meta.import.veyra",
+          "match": "\\b(import)\\s+(\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.veyra" },
+            "2": { "name": "entity.name.namespace.veyra" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.veyra",
+          "match": "\\b(if|else|elif|while|for|in|loop|break|continue|switch|case|default|match|try|catch|finally|throw|return|as|new|extends)\\b"
+        },
+        {
+          "name": "keyword.other.veyra",
+          "match": "\\b(import|true|false|null|self|super)\\b"
+        },
+        {
+          "name": "variable.language.self.veyra",
+          "match": "\\b(self|super)\\b"
+        }
+      ]
+    },
+    "modifiers": {
+      "patterns": [
+        {
+          "name": "storage.modifier.veyra",
+          "match": "\\b(public|private|internal|static|const|override)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.veyra",
+          "match": "\\b(int|uint|byte|sbyte|short|ushort|long|ulong|float|double|bool|char|string|void|dynamic)\\b"
+        },
+        {
+          "name": "support.type.builtin.veyra",
+          "match": "\\b(set|dict)\\b(?=\\[)"
+        },
+        {
+          "name": "entity.name.type.veyra",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "function-calls": {
+      "patterns": [
+        {
+          "name": "variable.function.veyra",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.veyra",
+          "match": "->|=>|==|!=|<=|>=|&&|\\|\\||\\?\\?|<<=|>>=|<<|>>|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|\\+\\+|--|[+\\-*/%&|^~!<>=?:.]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.veyra",
+          "match": "[,;:]"
+        },
+        {
+          "name": "punctuation.section.veyra",
+          "match": "[{}()\\[\\]]"
+        }
+      ]
+    }
+  }
+}

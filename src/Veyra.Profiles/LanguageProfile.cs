@@ -52,6 +52,11 @@ public static class KeywordRoles
         ["then"] = "then",
         ["do"] = "do",
         ["end"] = "end",
+        ["public"] = "public",
+        ["private"] = "private",
+        ["internal"] = "internal",
+        ["static"] = "static",
+        ["namespace"] = "namespace",
     };
 
     public static readonly IReadOnlyList<string> OptionalOperators = new[] { "and", "or", "not" };

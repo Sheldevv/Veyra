@@ -3,7 +3,7 @@ using System.Collections;
 namespace Veyra.Runtime;
 
 /// <summary>Dynamic-size typed list used by Veyra's <c>T[]</c> type.</summary>
-public sealed class VeyraList<T> : IEnumerable<T>
+public sealed class VeyraList<T> : IEnumerable<T>, IList
 {
     private readonly List<T> _items = new();
 
@@ -78,6 +78,21 @@ public sealed class VeyraList<T> : IEnumerable<T>
     public IEnumerator<T> GetEnumerator() => _items.GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     public override string ToString() => VeyraRuntime.FormatValue(this);
+
+    // Non-generic IList is used by the dynamic runtime helpers when a typed list is held in a dynamic value.
+    bool IList.IsFixedSize => false;
+    bool IList.IsReadOnly => false;
+    bool ICollection.IsSynchronized => false;
+    object ICollection.SyncRoot => _items;
+    object? IList.this[int index] { get => _items[index]; set => _items[index] = (T)value!; }
+    int IList.Add(object? value) { _items.Add((T)value!); return _items.Count - 1; }
+    void IList.Clear() => _items.Clear();
+    bool IList.Contains(object? value) => value is T item && _items.Contains(item);
+    int IList.IndexOf(object? value) => value is T item ? _items.IndexOf(item) : -1;
+    void IList.Insert(int index, object? value) => _items.Insert(index, (T)value!);
+    void IList.Remove(object? value) { if (value is T item) _items.Remove(item); }
+    void IList.RemoveAt(int index) => _items.RemoveAt(index);
+    void ICollection.CopyTo(Array array, int index) => ((ICollection)_items).CopyTo(array, index);
 }
 
 /// <summary>Insertion-ordered set used by Veyra's <c>set[T]</c> type.</summary>

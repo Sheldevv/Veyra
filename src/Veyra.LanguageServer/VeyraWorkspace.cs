@@ -1,0 +1,401 @@
+using System.Security.Cryptography;
+using System.Text;
+using Veyra.Core;
+using Veyra.Core.Configuration;
+using Veyra.Core.Diagnostics;
+using Veyra.Core.Syntax;
+using Veyra.Parsing;
+using Veyra.Profiles;
+using Veyra.Semantics;
+
+namespace Veyra.LanguageServer;
+
+public sealed class OpenDocument
+{
+    public string Path { get; }
+    public string Uri { get; }
+    public string Text { get; set; }
+    public int Version { get; set; }
+    public LineMap Map { get; set; }
+
+    public OpenDocument(string path, string uri, string text, int version)
+    {
+        Path = path;
+        Uri = uri;
+        Text = text;
+        Version = version;
+        Map = new LineMap(text);
+    }
+}
+
+public sealed class ParsedFile
+{
+    public string Path { get; init; } = "";
+    public string Hash { get; init; } = "";
+    public SourceText Source { get; init; } = null!;
+    public ParseResult Result { get; init; } = null!;
+}
+
+public sealed class AnalysisSnapshot
+{
+    public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
+    public IReadOnlyDictionary<string, ParsedFile> Parsed { get; init; } = new Dictionary<string, ParsedFile>();
+    public CompilationUnit Unit { get; init; } = null!;
+    public SemanticModel? Model { get; init; }
+    public IReadOnlyList<Diagnostic> Diagnostics { get; init; } = Array.Empty<Diagnostic>();
+    public LanguageProfile Profile { get; init; } = null!;
+    public string? ProjectDirectory { get; init; }
+    public VeyraManifest? Manifest { get; init; }
+    public string Key { get; init; } = "";
+    public IReadOnlySet<string> DeclaredNamespaces { get; init; } = new HashSet<string>();
+    public IReadOnlySet<string> ImportedNamespaces { get; init; } = new HashSet<string>();
+    public bool UsesStd { get; init; }
+
+    public IEnumerable<Diagnostic> DiagnosticsFor(string path) =>
+        Diagnostics.Where(d => PathsEqual(d.Span.FilePath, path));
+
+    public static bool PathsEqual(string? a, string? b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        var na = Normalize(a!);
+        var nb = Normalize(b!);
+        return string.Equals(na, nb, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    public static string Normalize(string path)
+    {
+        try
+        {
+            return System.IO.Path.GetFullPath(path);
+        }
+        catch
+        {
+            return path;
+        }
+    }
+}
+
+/// <summary>Owns open editor buffers, project discovery, parse caching and semantic analysis.</summary>
+public sealed class VeyraWorkspace
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, OpenDocument> _open = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ParsedFile> _parseCache = new(StringComparer.Ordinal);
+    private AnalysisSnapshot? _lastSnapshot;
+    private string _lastKey = "";
+    private readonly TextWriter _log;
+    private string? _activePath;
+
+    public VeyraWorkspace(TextWriter? log = null)
+    {
+        _log = log ?? TextWriter.Null;
+    }
+
+    public IReadOnlyList<OpenDocument> OpenDocuments
+    {
+        get { lock (_gate) return _open.Values.ToList(); }
+    }
+
+    public string? ActivePath
+    {
+        get { lock (_gate) return _activePath; }
+    }
+
+    public void Open(string uri, string path, string text, int version)
+    {
+        lock (_gate)
+        {
+            var doc = new OpenDocument(path, uri, text, version);
+            _open[path] = doc;
+            _activePath = path;
+        }
+    }
+
+    public OpenDocument? Change(string uri, string path, IReadOnlyList<JsonContentChange> changes, int version)
+    {
+        lock (_gate)
+        {
+            if (!_open.TryGetValue(path, out var doc)) return null;
+            foreach (var change in changes)
+            {
+                if (change.Range is null) doc.Text = change.Text;
+                else
+                {
+                    var (text, map) = doc.Map.Apply(change.Range, change.Text);
+                    doc.Text = text;
+                    doc.Map = map;
+                }
+            }
+            doc.Map = new LineMap(doc.Text);
+            doc.Version = version;
+            _activePath = path;
+            return doc;
+        }
+    }
+
+    public OpenDocument? Save(string path, string? text)
+    {
+        lock (_gate)
+        {
+            if (!_open.TryGetValue(path, out var doc)) return null;
+            if (text is not null)
+            {
+                doc.Text = text;
+                doc.Map = new LineMap(text);
+            }
+            return doc;
+        }
+    }
+
+    public void Close(string path)
+    {
+        lock (_gate)
+        {
+            _open.Remove(path);
+            if (_activePath == path) _activePath = _open.Keys.FirstOrDefault();
+        }
+    }
+
+    public void Invalidate()
+    {
+        lock (_gate)
+        {
+            _lastKey = "";
+        }
+    }
+
+    public string? FindProjectRoot(string? hintPath)
+    {
+        var start = hintPath;
+        if (string.IsNullOrEmpty(start))
+        {
+            lock (_gate) start = _activePath ?? _open.Keys.FirstOrDefault();
+        }
+        if (string.IsNullOrEmpty(start)) return null;
+        var directory = Directory.Exists(start) ? start : Path.GetDirectoryName(start);
+        if (string.IsNullOrEmpty(directory)) return null;
+        return FindProjectDirectory(directory!);
+    }
+
+    public static string? FindProjectDirectory(string startDirectory)
+    {
+        var directory = Path.GetFullPath(startDirectory);
+        while (!string.IsNullOrEmpty(directory))
+        {
+            if (File.Exists(Path.Combine(directory, VeyraManifest.FileName))) return directory;
+            var parent = Path.GetDirectoryName(directory);
+            if (parent == directory) break;
+            directory = parent;
+        }
+        return null;
+    }
+
+    public string? RuntimeAssemblyPath()
+    {
+        var local = Path.Combine(AppContext.BaseDirectory, "Veyra.Runtime.dll");
+        if (File.Exists(local)) return local;
+        var assemblyDir = Path.GetDirectoryName(typeof(VeyraWorkspace).Assembly.Location);
+        if (!string.IsNullOrEmpty(assemblyDir))
+        {
+            var candidate = Path.Combine(assemblyDir!, "Veyra.Runtime.dll");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    public AnalysisSnapshot GetSnapshot()
+    {
+        lock (_gate)
+        {
+            var projectDirectory = FindProjectRoot(null) ?? FindProjectRoot(_open.Keys.FirstOrDefault());
+            VeyraManifest? manifest = null;
+            var manifestBag = new DiagnosticBag();
+            if (projectDirectory is not null)
+            {
+                var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
+                if (File.Exists(manifestPath)) manifest = VeyraManifest.Load(manifestPath, manifestBag);
+            }
+            var profileName = manifest?.Profile ?? "Default";
+            var registry = new ProfileRegistry(projectDirectory);
+            var profile = registry.Resolve(profileName, new DiagnosticBag());
+            if (profile is null)
+            {
+                profile = new ProfileRegistry().Resolve("Default", new DiagnosticBag())!;
+            }
+
+            var fileSet = new SortedSet<string>(StringComparer.Ordinal);
+            if (projectDirectory is not null && manifest is not null)
+            {
+                var sourceDirectories = manifest.Sources.Count > 0 ? manifest.Sources : new List<string> { "." };
+                foreach (var relative in sourceDirectories)
+                {
+                    var directory = Path.GetFullPath(Path.Combine(projectDirectory, relative));
+                    if (!Directory.Exists(directory)) continue;
+                    foreach (var file in Directory.EnumerateFiles(directory, "*.vey", SearchOption.AllDirectories))
+                        fileSet.Add(Path.GetFullPath(file));
+                }
+            }
+            foreach (var path in _open.Keys) fileSet.Add(Path.GetFullPath(path));
+
+            var files = fileSet.ToList();
+            if (projectDirectory is not null && manifest?.Entry is { Length: > 0 } entry)
+            {
+                var entryPath = Path.GetFullPath(Path.Combine(projectDirectory, entry));
+                if (files.Remove(entryPath)) files.Insert(0, entryPath);
+            }
+            if (files.Count == 0)
+            {
+                var empty = new AnalysisSnapshot
+                {
+                    Unit = new CompilationUnit(SourceSpan.Synthetic(), ""),
+                    Profile = profile,
+                    ProjectDirectory = projectDirectory,
+                    Manifest = manifest,
+                    Key = "empty:" + profile.Name,
+                    UsesStd = false,
+                };
+                return empty;
+            }
+
+            var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var file in files)
+            {
+                if (_open.TryGetValue(file, out var open)) texts[file] = open.Text;
+                else
+                {
+                    try
+                    {
+                        texts[file] = File.ReadAllText(file);
+                    }
+                    catch (IOException)
+                    {
+                        texts[file] = "";
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        texts[file] = "";
+                    }
+                }
+            }
+
+            var keyBuilder = new StringBuilder();
+            keyBuilder.Append(profile.Name).Append('|').Append(projectDirectory ?? "").Append('|');
+            foreach (var file in files)
+            {
+                keyBuilder.Append(file).Append(':').Append(Hash(texts[file])).Append('|');
+            }
+            var key = keyBuilder.ToString();
+            if (_lastSnapshot is not null && _lastKey == key) return _lastSnapshot;
+
+            var parsed = new Dictionary<string, ParsedFile>(StringComparer.Ordinal);
+            foreach (var file in files)
+            {
+                var text = texts[file];
+                var hash = Hash(text);
+                if (_parseCache.TryGetValue(file, out var cached) && cached.Hash == hash && ReferenceEquals(cached.Result.Source.Text, text) || (cached is not null && cached.Hash == hash))
+                {
+                    parsed[file] = cached!;
+                    continue;
+                }
+                ParseResult result;
+                try
+                {
+                    result = ParserFactory.Parse(new SourceText(text, file), profile);
+                }
+                catch (Exception ex)
+                {
+                    _log.WriteLine($"[veyra-lsp] parse failed for {file}: {ex.Message}");
+                    result = ParserFactory.Parse(new SourceText("", file), profile);
+                }
+                var parsedEntry = new ParsedFile { Path = file, Hash = hash, Source = result.Source, Result = result };
+                parsed[file] = parsedEntry;
+                _parseCache[file] = parsedEntry;
+            }
+
+            var combined = new CompilationUnit(SourceSpan.Synthetic(), projectDirectory ?? Path.GetDirectoryName(files[0]) ?? "");
+            foreach (var file in files)
+            {
+                var unit = parsed[file].Result.Unit;
+                combined.Imports.AddRange(unit.Imports);
+                combined.Declarations.AddRange(unit.Declarations);
+            }
+            foreach (var file in files)
+            {
+                combined.TopLevelStatements.AddRange(parsed[file].Result.Unit.TopLevelStatements);
+            }
+
+            var bag = new DiagnosticBag();
+            foreach (var file in files) bag.AddRange(parsed[file].Result.Diagnostics);
+            SemanticModel? model = null;
+            var runtimePath = RuntimeAssemblyPath();
+            var baseDirectory = projectDirectory ?? Path.GetDirectoryName(files[0]) ?? Directory.GetCurrentDirectory();
+            try
+            {
+                var options = new SemanticOptions
+                {
+                    RuntimeAssemblyPath = runtimePath,
+                    ScopeMappings = profile.ScopeMappings,
+                    NativeIncludeDirectories = new[] { baseDirectory, Path.Combine(baseDirectory, "native"), Path.Combine(baseDirectory, "include") },
+                    BaseDirectory = baseDirectory,
+                };
+                model = SemanticAnalyzer.Analyze(combined, bag, options);
+            }
+            catch (Exception ex)
+            {
+                _log.WriteLine($"[veyra-lsp] semantic analysis failed: {ex}");
+            }
+
+            var namespaces = new HashSet<string>(StringComparer.Ordinal);
+            CollectNamespaces(combined.Declarations, namespaces);
+            var imported = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var import in combined.Imports)
+            {
+                if (import.Kind == ImportKind.DotNetNamespace && namespaces.Contains(import.Target)) imported.Add(import.Target);
+            }
+            var usesStd = combined.Imports.Any(i => i.Kind == ImportKind.StandardLibrary);
+
+            var snapshot = new AnalysisSnapshot
+            {
+                Files = files,
+                Parsed = parsed,
+                Unit = combined,
+                Model = model,
+                Diagnostics = bag.Items.ToList(),
+                Profile = profile,
+                ProjectDirectory = projectDirectory,
+                Manifest = manifest,
+                Key = key,
+                DeclaredNamespaces = namespaces,
+                ImportedNamespaces = imported,
+                UsesStd = usesStd,
+            };
+            _lastSnapshot = snapshot;
+            _lastKey = key;
+            return snapshot;
+        }
+    }
+
+    private static void CollectNamespaces(IEnumerable<Declaration> declarations, HashSet<string> namespaces)
+    {
+        foreach (var decl in declarations)
+        {
+            if (decl is NamespaceDeclaration ns)
+            {
+                namespaces.Add(ns.Name);
+                CollectNamespaces(ns.Declarations, namespaces);
+            }
+        }
+    }
+
+    public static string Hash(string text)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(bytes);
+    }
+}
+
+public sealed class JsonContentChange
+{
+    public LspRange? Range { get; set; }
+    public string Text { get; set; } = "";
+}

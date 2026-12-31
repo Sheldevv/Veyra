@@ -1,0 +1,109 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:param: type}) -> ${3:void} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a function"
+  },
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare the program entry point"
+  },
+  "Class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name}(${2:param: type}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a class"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:int}",
+      "}"
+    ],
+    "description": "Declare a struct"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:First},",
+      "    ${3:Second}",
+      "}"
+    ],
+    "description": "Declare an enum"
+  },
+  "Namespace": {
+    "prefix": "namespace",
+    "body": [
+      "namespace ${1:Name} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a namespace"
+  },
+  "Match expression": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "    ${2:_} => ${3:0},",
+      "}"
+    ],
+    "description": "Match expression"
+  },
+  "For-in loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "    $0",
+      "}"
+    ],
+    "description": "For-in loop"
+  },
+  "While loop": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition} {",
+      "    $0",
+      "}"
+    ],
+    "description": "While loop"
+  },
+  "If statement": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "    $0",
+      "}"
+    ],
+    "description": "If statement"
+  },
+  "Try/catch": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "    $0",
+      "} catch (Error error) {",
+      "    print(error.message)",
+      "}"
+    ],
+    "description": "Try/catch block"
+  },
+  "Print": {
+    "prefix": "print",
+    "body": "print(${1:value})",
+    "description": "Print a value"
+  }
+}

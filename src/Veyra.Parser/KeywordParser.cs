@@ -45,7 +45,7 @@ public sealed class KeywordParser : ParserBase
             return new BlockStatement(kw.Span);
         }
 
-        if (CheckKeyword("function") || CheckKeyword("class") || CheckKeyword("struct") || CheckKeyword("enum") || CheckKeyword("override"))
+        if (IsDeclarationModifierAt() || CheckKeyword("function") || CheckKeyword("class") || CheckKeyword("struct") || CheckKeyword("enum") || CheckKeyword("override") || CheckKeyword("namespace"))
         {
             var kw = Current;
             Error("VEY2111", "Declarations are only allowed at the top level or in a class/struct body.", kw.Span);

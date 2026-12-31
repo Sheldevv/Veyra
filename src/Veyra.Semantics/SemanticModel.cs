@@ -97,6 +97,7 @@ public enum MemberKind
     StaticExternalField,
     NativeEnumMember,
     NativeStructField,
+    StaticField,
 }
 
 public sealed class ResolvedMember

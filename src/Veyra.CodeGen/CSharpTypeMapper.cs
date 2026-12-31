@@ -40,9 +40,11 @@ public static class CSharpTypeMapper
             case TypeKind.Dict:
                 return "global::Veyra.Runtime.VeyraDict<" + Map(((DictType)type).ValueType) + ">";
             case TypeKind.Class:
+                return CSharpNaming.Sanitize(((ClassType)type).Symbol.CSharpTypeName);
             case TypeKind.Struct:
+                return CSharpNaming.Sanitize(((StructType)type).Symbol.CSharpTypeName);
             case TypeKind.Enum:
-                return CSharpNaming.Sanitize(type.DisplayName);
+                return CSharpNaming.Sanitize(((EnumType)type).Symbol.CSharpTypeName);
             case TypeKind.Function:
             {
                 var function = (FunctionType)type;

@@ -33,7 +33,7 @@ public abstract class ParserBase
             "function", "return", "if", "else", "while", "for", "in", "loop", "break", "continue",
             "class", "extends", "override", "struct", "enum", "self", "super", "import", "as",
             "switch", "case", "default", "match", "try", "catch", "finally", "throw", "new",
-            "true", "false", "null",
+            "true", "false", "null", "public", "private", "internal", "static", "namespace",
         };
         if (profile.BlockStyle == BlockStyle.Layout) roles.Add("elif");
         if (profile.BlockStyle == BlockStyle.Keyword)
@@ -207,29 +207,88 @@ public abstract class ParserBase
         return unit;
     }
 
+    private static readonly string[] DeclarationModifierRoles = { "public", "private", "internal", "static" };
+
+    protected bool IsDeclarationModifierAt(int offset = 0)
+    {
+        foreach (var role in DeclarationModifierRoles)
+        {
+            if (CheckKeyword(role, offset)) return true;
+        }
+        return false;
+    }
+
+    protected int SkipDeclarationModifiers(int offset = 0)
+    {
+        while (IsDeclarationModifierAt(offset)) offset++;
+        return offset;
+    }
+
+    protected (Visibility Visibility, bool IsStatic) ParseDeclarationModifiers(bool allowStatic)
+    {
+        var visibility = Visibility.Internal;
+        var present = false;
+        var isStatic = false;
+        while (true)
+        {
+            Visibility? next = null;
+            if (CheckKeyword("public")) next = Visibility.Public;
+            else if (CheckKeyword("private")) next = Visibility.Private;
+            else if (CheckKeyword("internal")) next = Visibility.Internal;
+            if (next is not null)
+            {
+                var tok = Advance();
+                if (present) Error("VEY2118", "A declaration can have only one visibility modifier.", tok.Span);
+                visibility = next.Value;
+                present = true;
+                continue;
+            }
+            if (CheckKeyword("static"))
+            {
+                var tok = Advance();
+                if (!allowStatic) Error("VEY2119", "'static' is not allowed on this declaration.", tok.Span);
+                if (isStatic) Error("VEY2118", "Duplicate 'static' modifier.", tok.Span);
+                isStatic = true;
+                continue;
+            }
+            break;
+        }
+        return (visibility, isStatic);
+    }
+
     protected bool IsTopLevelDeclarationStart()
     {
-        if (CheckKeyword("function") || CheckKeyword("class") || CheckKeyword("struct") || CheckKeyword("enum"))
+        var offset = SkipDeclarationModifiers();
+        if (CheckKeyword("function", offset) || CheckKeyword("class", offset) || CheckKeyword("struct", offset) || CheckKeyword("enum", offset) || CheckKeyword("namespace", offset))
             return true;
-        if (CheckKeyword("override") && CheckKeyword("function", 1)) return true;
+        if (CheckKeyword("override", offset) && CheckKeyword("function", offset + 1)) return true;
         return false;
     }
 
     protected Declaration ParseDeclaration()
     {
+        var (visibility, isStatic) = ParseDeclarationModifiers(allowStatic: false);
+        Declaration decl;
         if (CheckKeyword("override"))
         {
             var kw = Advance();
             Error("VEY2102", "'override' is only valid on class methods.", kw.Span);
-            return ParseFunctionDeclaration(isOverride: true);
+            decl = ParseFunctionDeclaration(isOverride: true);
         }
-        if (CheckKeyword("function")) return ParseFunctionDeclaration(false);
-        if (CheckKeyword("class")) return ParseClassDeclaration();
-        if (CheckKeyword("struct")) return ParseStructDeclaration();
-        if (CheckKeyword("enum")) return ParseEnumDeclaration();
-        Error("VEY2103", $"Expected a declaration, found '{Describe(Current)}'.", Current.Span);
-        Advance();
-        return new FunctionDeclaration("", Current.Span, Current.Span);
+        else if (CheckKeyword("function")) decl = ParseFunctionDeclaration(false);
+        else if (CheckKeyword("class")) decl = ParseClassDeclaration();
+        else if (CheckKeyword("struct")) decl = ParseStructDeclaration();
+        else if (CheckKeyword("enum")) decl = ParseEnumDeclaration();
+        else if (CheckKeyword("namespace")) decl = ParseNamespaceDeclaration();
+        else
+        {
+            Error("VEY2103", $"Expected a declaration, found '{Describe(Current)}'.", Current.Span);
+            Advance();
+            return new FunctionDeclaration("", Current.Span, Current.Span);
+        }
+        decl.Visibility = visibility;
+        if (decl is FunctionDeclaration fn) fn.IsStatic = isStatic;
+        return decl;
     }
 
     protected FunctionDeclaration ParseFunctionDeclaration(bool isOverride)
@@ -257,6 +316,56 @@ public abstract class ParserBase
     }
 
     protected abstract void ParseFunctionBlockBody(FunctionDeclaration decl);
+
+    protected NamespaceDeclaration ParseNamespaceDeclaration(string prefix = "")
+    {
+        var kw = ExpectKeyword("namespace");
+        var name = ParseDottedName(out var nameSpan);
+        var fullName = prefix.Length == 0 ? name : prefix + "." + name;
+        var decl = new NamespaceDeclaration(fullName, nameSpan, SourceSpan.Combine(kw.Span, nameSpan));
+        Expect(TokenKind.LBrace, "Expected '{' after the namespace name");
+        SkipNewlinesAndSemicolons();
+        while (!Check(TokenKind.RBrace) && !AtEnd)
+        {
+            SkipNewlinesAndSemicolons();
+            if (Check(TokenKind.RBrace)) break;
+            var before = Pos;
+            if (CheckKeyword("namespace"))
+            {
+                var nested = ParseNamespaceDeclaration(fullName);
+                decl.Declarations.Add(nested);
+            }
+            else if (IsTopLevelDeclarationStart())
+            {
+                var (visibility, isStatic) = ParseDeclarationModifiers(allowStatic: false);
+                Declaration inner;
+                if (CheckKeyword("function")) inner = ParseFunctionDeclaration(false);
+                else if (CheckKeyword("class")) inner = ParseClassDeclaration();
+                else if (CheckKeyword("struct")) inner = ParseStructDeclaration();
+                else if (CheckKeyword("enum")) inner = ParseEnumDeclaration();
+                else
+                {
+                    Error("VEY2103", $"Expected a declaration, found '{Describe(Current)}'.", Current.Span);
+                    Advance();
+                    continue;
+                }
+                inner.Visibility = visibility;
+                if (inner is FunctionDeclaration innerFn) innerFn.IsStatic = isStatic;
+                decl.Declarations.Add(inner);
+            }
+            else
+            {
+                Error("VEY2120", $"Expected a declaration inside namespace '{fullName}', found '{Describe(Current)}'.", Current.Span);
+                SkipToLineEnd();
+                if (Pos == before && !AtEnd) Advance();
+            }
+            ExpectStatementSeparator();
+            SkipNewlinesAndSemicolons();
+        }
+        var close = Expect(TokenKind.RBrace, "Expected '}' after the namespace body");
+        decl.Span = SourceSpan.Combine(kw.Span, close.Span);
+        return decl;
+    }
 
     protected ClassDeclaration ParseClassDeclaration()
     {
@@ -313,20 +422,42 @@ public abstract class ParserBase
     /// <summary>Parses one class/struct member (field or method). Returns null after reporting an error.</summary>
     protected SyntaxNode? ParseClassMember()
     {
+        var (visibility, isStatic) = ParseDeclarationModifiers(allowStatic: true);
+        var isConst = false;
+        while (CheckKeyword("const") || (Current.Kind == TokenKind.Identifier && Current.Text == "const" && Profile.Keyword("const") == "const"))
+        {
+            if (isConst) Error("VEY2118", "Duplicate 'const' modifier.", Current.Span);
+            isConst = true;
+            Advance();
+        }
         if (CheckKeyword("override") && CheckKeyword("function", 1))
         {
             Advance();
-            return ParseFunctionDeclaration(true);
+            var overrideFn = ParseFunctionDeclaration(true);
+            overrideFn.Visibility = visibility;
+            overrideFn.IsStatic = isStatic;
+            if (isStatic) Error("VEY2119", "'static' cannot be combined with 'override'.", overrideFn.NameSpan);
+            return overrideFn;
         }
         if (CheckKeyword("override"))
         {
             var kw = Advance();
+            if (CheckKeyword("function"))
+            {
+                var overrideFn = ParseFunctionDeclaration(isOverride: true);
+                overrideFn.Visibility = visibility;
+                return overrideFn;
+            }
             Error("VEY2104", "'override' must be followed by a function declaration.", kw.Span);
-            if (CheckKeyword("function")) return ParseFunctionDeclaration(isOverride: true);
             return null;
         }
         if (CheckKeyword("function"))
-            return ParseFunctionDeclaration(false);
+        {
+            var fn = ParseFunctionDeclaration(false);
+            fn.Visibility = visibility;
+            fn.IsStatic = isStatic;
+            return fn;
+        }
 
         var nameTok = ExpectIdentifier("field or method name");
         if (nameTok.Text.Length == 0) return null;
@@ -338,7 +469,12 @@ public abstract class ParserBase
             initializer = ParseExpression();
         if (type is null && initializer is null)
             Error("VEY2105", $"Field '{nameTok.Text}' needs a type annotation or an initializer.", nameTok.Span);
-        return new FieldDeclaration(nameTok.Text, nameTok.Span, type, initializer, SourceSpan.Combine(nameTok.Span, Previous.Span));
+        return new FieldDeclaration(nameTok.Text, nameTok.Span, type, initializer, SourceSpan.Combine(nameTok.Span, Previous.Span))
+        {
+            Visibility = visibility,
+            IsStatic = isStatic,
+            IsConst = isConst,
+        };
     }
 
     protected EnumMemberDeclaration ParseEnumMember()
@@ -377,9 +513,11 @@ public abstract class ParserBase
             var span = SourceSpan.Combine(start.Span, Previous.Span);
             if (target.EndsWith(".vey", StringComparison.OrdinalIgnoreCase))
             {
-                Error("VEY2005", "Local file imports are not supported. Add the file to the project source directories instead.", span);
+                if (library is not null)
+                    Error("VEY2006", $"Local file import '{target}' cannot use @link. Use @link only for native C headers.", span);
+                return new ImportDirective(ImportKind.LocalFile, target, span);
             }
-            else if (library is null)
+            if (library is null)
             {
                 Error("VEY2006", $"Native header import '{target}' requires a library, for example: import \"{target}\" @link(\"library\").", span);
             }
@@ -622,6 +760,11 @@ public abstract class ParserBase
             TokenKind.StarEquals => AssignmentOperator.MultiplyAssign,
             TokenKind.SlashEquals => AssignmentOperator.DivideAssign,
             TokenKind.PercentEquals => AssignmentOperator.ModuloAssign,
+            TokenKind.AmpEquals => AssignmentOperator.BitAndAssign,
+            TokenKind.PipeEquals => AssignmentOperator.BitOrAssign,
+            TokenKind.CaretEquals => AssignmentOperator.XorAssign,
+            TokenKind.LessLessEquals => AssignmentOperator.ShiftLeftAssign,
+            TokenKind.GreaterGreaterEquals => AssignmentOperator.ShiftRightAssign,
             _ => (AssignmentOperator)(-1),
         };
         return (int)op >= 0;

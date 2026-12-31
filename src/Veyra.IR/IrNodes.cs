@@ -46,6 +46,7 @@ public sealed class IrField
     public VeyraType Type { get; set; } = PrimitiveType.Void;
     public IrExpression? Initializer { get; set; }
     public bool IsConst { get; set; }
+    public bool IsStatic { get; set; }
     public bool IsConstructorParameter { get; set; }
 }
 
@@ -91,6 +92,7 @@ public sealed class IrFunction
     public List<IrParameter> Parameters { get; } = new();
     public VeyraType ReturnType { get; set; } = PrimitiveType.Void;
     public bool IsMethod { get; set; }
+    public bool IsStatic { get; set; }
     public bool IsOverride { get; set; }
     public bool IsVirtual { get; set; }
     public string? OwnerTypeName { get; set; }

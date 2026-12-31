@@ -215,7 +215,24 @@ public sealed class ResolvedImport
     public ImportKind Kind { get; set; }
     public string Target { get; set; } = "";
     public string? LibraryName { get; set; }
+    public string? Alias { get; set; }
     public NativeHeader? Header { get; set; }
+}
+
+public enum UsingKind
+{
+    VeyraNamespace,
+    DotNetNamespace,
+    StdModule,
+    StandardLibrary,
+}
+
+public sealed class ResolvedUsing
+{
+    public UsingDirective Directive { get; init; } = null!;
+    public UsingKind Kind { get; set; }
+    public string Target { get; set; } = "";
+    public string? Alias { get; set; }
 }
 
 public sealed class NativeImportInfo
@@ -237,13 +254,20 @@ public sealed class SemanticModel
     public List<EnumSymbol> Enums { get; } = new();
     public List<VariableSymbol> Globals { get; } = new();
     public List<ResolvedImport> Imports { get; } = new();
+    public List<ResolvedUsing> Usings { get; } = new();
     public List<NativeImportInfo> NativeImports { get; } = new();
     public bool UsesStd { get; set; }
     public List<string> DotNetNamespaces { get; } = new();
+    public HashSet<string> StdModules { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> UsedStdModules { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> UsingNamespaces { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> UsingDotNetNamespaces { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<SyntaxNode, Symbol> Symbols { get; } = new();
     public Dictionary<Expression, VeyraType> Types { get; } = new();
     public Dictionary<Expression, Conversion> Conversions { get; } = new();
+    /// <summary>Static external/standard-module members resolved from a bare identifier (for example <c>pi</c> via <c>using std.math</c>).</summary>
+    public Dictionary<IdentifierExpression, ResolvedMember> IdentifierMembers { get; } = new();
     public Dictionary<SyntaxNode, ResolvedCall> Calls { get; } = new();
     public Dictionary<MemberAccessExpression, ResolvedMember> Members { get; } = new();
     public Dictionary<VariableDeclarationStatement, VariableSymbol> Declarations { get; } = new();

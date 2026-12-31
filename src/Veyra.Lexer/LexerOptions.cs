@@ -52,7 +52,7 @@ public static class VeyraKeywords
     public static readonly IReadOnlySet<string> Default = new HashSet<string>(StringComparer.Ordinal)
     {
         "const", "fn", "return", "if", "else", "while", "for", "in", "loop", "break", "continue",
-        "class", "extends", "override", "struct", "enum", "self", "super", "import", "as",
+        "class", "extends", "override", "struct", "enum", "self", "super", "import", "using", "as",
         "switch", "case", "default", "match", "try", "catch", "finally", "throw", "new",
         "true", "false", "null", "public", "private", "internal", "static", "namespace",
     };

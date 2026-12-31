@@ -31,7 +31,7 @@ public abstract class ParserBase
         var roles = new List<string>
         {
             "function", "return", "if", "else", "while", "for", "in", "loop", "break", "continue",
-            "class", "extends", "override", "struct", "enum", "self", "super", "import", "as",
+            "class", "extends", "override", "struct", "enum", "self", "super", "import", "using", "as",
             "switch", "case", "default", "match", "try", "catch", "finally", "throw", "new",
             "true", "false", "null", "public", "private", "internal", "static", "namespace",
         };
@@ -192,6 +192,10 @@ public abstract class ParserBase
             if (CheckKeyword("import"))
             {
                 unit.Imports.Add(ParseImportDirective());
+            }
+            else if (CheckKeyword("using"))
+            {
+                unit.Usings.Add(ParseUsingDirective());
             }
             else if (IsTopLevelDeclarationStart())
             {
@@ -532,9 +536,65 @@ public abstract class ParserBase
         }
         var name = ParseDottedName(out var nameSpan);
         var directiveSpan = SourceSpan.Combine(start.Span, nameSpan);
-        if (name == "std")
-            return new ImportDirective(ImportKind.StandardLibrary, name, directiveSpan);
-        return new ImportDirective(ImportKind.DotNetNamespace, name, directiveSpan);
+        string? alias = null;
+        var aliasSpan = nameSpan;
+        if (MatchKeyword("as"))
+        {
+            var aliasTok = ExpectIdentifier("import alias");
+            alias = aliasTok.Text;
+            aliasSpan = aliasTok.Span;
+            directiveSpan = SourceSpan.Combine(start.Span, aliasSpan);
+        }
+        ImportDirective directive;
+        if (name == "std" || name.StartsWith("std.", StringComparison.Ordinal))
+            directive = new ImportDirective(ImportKind.StandardLibrary, name, directiveSpan);
+        else
+            directive = new ImportDirective(ImportKind.DotNetNamespace, name, directiveSpan);
+        directive.Alias = alias;
+        directive.AliasSpan = aliasSpan;
+        return directive;
+    }
+
+    protected UsingDirective ParseUsingDirective()
+    {
+        var start = ExpectKeyword("using");
+        var first = ParseDottedName(out var firstNameSpan);
+        string target;
+        string? alias = null;
+        var targetSpan = firstNameSpan;
+        var aliasSpan = firstNameSpan;
+        if (Match(TokenKind.Equals))
+        {
+            // C#-style alias: using IO = System.IO
+            alias = first;
+            aliasSpan = firstNameSpan;
+            target = ParseDottedName(out targetSpan);
+        }
+        else
+        {
+            target = first;
+            if (MatchKeyword("as"))
+            {
+                var aliasTok = ExpectIdentifier("using alias");
+                if (aliasTok.Text.Length > 0)
+                {
+                    alias = aliasTok.Text;
+                    aliasSpan = aliasTok.Span;
+                }
+            }
+        }
+        if (alias is not null && (alias.Length == 0 || alias.Contains('.')))
+        {
+            Error("VEY2004", "Using alias must be a single identifier.", aliasSpan);
+            alias = null;
+        }
+        var span = SourceSpan.Combine(start.Span, Previous.Span);
+        var directive = new UsingDirective(target, targetSpan, span)
+        {
+            Alias = alias,
+            AliasSpan = aliasSpan,
+        };
+        return directive;
     }
 
     // -----------------------------------------------------------------------

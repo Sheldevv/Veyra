@@ -578,6 +578,25 @@ public class ExternalInteropTests
         }
     }
 
+    [Fact]
+    public void UsingImportedNetNamespaceExposesStaticMembersAndAliasesWork()
+    {
+        var source = """
+            using VeyraFixture
+            using VeyraFixture as F
+
+            print(IsPositive(3))
+            print(IsPositive(-1))
+            print(Overloaded(7))
+            print(SumPoint(Point(2.0, 3.0)))
+            print(F.Api.IsPositive(4))
+            print(Api.StaticProperty)
+            """;
+        var result = CompileFixtureProgram(source);
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics.Items.Select(d => d.Format())));
+        Assert.Equal("true\nfalse\nint:7\n5\ntrue\n11", result.Output);
+    }
+
     private static string? FindRaylibPackage()
     {
         var candidates = new List<string>();

@@ -11,6 +11,7 @@ public sealed class CompilationUnit : SyntaxNode
 {
     public string FilePath { get; }
     public List<ImportDirective> Imports { get; } = new();
+    public List<UsingDirective> Usings { get; } = new();
     public List<Declaration> Declarations { get; } = new();
     public List<Statement> TopLevelStatements { get; } = new();
 
@@ -39,11 +40,31 @@ public sealed class ImportDirective : SyntaxNode
     public string Target { get; }
     public string? LibraryName { get; set; }
     public string? Alias { get; set; }
+    public SourceSpan AliasSpan { get; set; }
 
     public ImportDirective(ImportKind kind, string target, SourceSpan span) : base(span)
     {
         Kind = kind;
         Target = target;
+    }
+}
+
+/// <summary>
+/// A <c>using Namespace</c> or alias directive (<c>using Alias = Namespace</c>, <c>using Namespace as Alias</c>).
+/// Using directives bring accessible members of a namespace or standard-library module into the current file
+/// without namespace qualification. They do not replace explicit qualified access.
+/// </summary>
+public sealed class UsingDirective : SyntaxNode
+{
+    public string Target { get; }
+    public string? Alias { get; set; }
+    public SourceSpan TargetSpan { get; }
+    public SourceSpan AliasSpan { get; set; }
+
+    public UsingDirective(string target, SourceSpan targetSpan, SourceSpan span) : base(span)
+    {
+        Target = target;
+        TargetSpan = targetSpan;
     }
 }
 

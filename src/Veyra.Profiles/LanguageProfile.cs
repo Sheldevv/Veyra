@@ -36,6 +36,7 @@ public static class KeywordRoles
         ["self"] = "self",
         ["super"] = "super",
         ["import"] = "import",
+        ["using"] = "using",
         ["as"] = "as",
         ["switch"] = "switch",
         ["case"] = "case",

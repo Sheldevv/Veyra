@@ -350,6 +350,7 @@ public static class VeyraRuntime
             string s => s.Length,
             Array a => a.Length,
             VeyraDynamicList l => l.length,
+            IVeyraDictionary d => d.Count,
             ICollection c => c.Count,
             _ => throw new VeyraError($"Type '{value.GetType().Name}' has no 'length'."),
         };
@@ -367,6 +368,8 @@ public static class VeyraRuntime
                 return a.GetValue(ToIndex(index));
             case VeyraDynamicList l:
                 return l[ToIndex(index)];
+            case IVeyraDictionary dictionary:
+                return dictionary.GetObject(ToDictionaryKey(index));
             case IList list:
                 return list[ToIndex(index)];
             default:
@@ -388,6 +391,9 @@ public static class VeyraRuntime
             case VeyraDynamicList l:
                 l[i] = value;
                 return;
+            case IVeyraDictionary dictionary:
+                dictionary.SetObject(ToDictionaryKey(index), value);
+                return;
             case IList list:
                 try { list[i] = value; }
                 catch (InvalidCastException) { throw new VeyraError($"Cannot store a value of type '{value?.GetType().Name ?? "null"}' in a list that does not accept that type."); }
@@ -402,6 +408,13 @@ public static class VeyraRuntime
     {
         if (index is null) throw new VeyraError("Index must not be null.");
         return Convert.ToInt32(index, CultureInfo.InvariantCulture);
+    }
+
+    private static string ToDictionaryKey(object? index)
+    {
+        if (index is null) throw new VeyraError("Dictionary key must not be null.");
+        if (index is string text) return text;
+        return Convert.ToString(index, CultureInfo.InvariantCulture) ?? "";
     }
 
     public static void ListAdd(object? target, object? value) => RequireDynamicList(target, "add").add(value);
@@ -431,6 +444,8 @@ public static class VeyraRuntime
                 throw new VeyraError("Cannot iterate over null.");
             case VeyraDynamicList list:
                 return list;
+            case IVeyraDictionary dictionary:
+                return dictionary.KeyNames.Select(k => (object?)k);
             case string s:
                 return s.Select(c => (object?)c);
             case IEnumerable enumerable:

@@ -208,6 +208,36 @@ public class ParserTests
     }
 
     [Fact]
+    public void ParsesUsingDirectivesAliasesAndStdImports()
+    {
+        var result = Parse(
+            "import System\nimport std.math\nimport std.io as input\nusing System.IO\nusing System.Numerics as Num\nusing Alias = System.Text\nusing std.text\nusing Game.Core\n\nfn main() {\n    print(1)\n}\nmain()\n");
+        Assert.False(result.HasErrors, string.Join("\n", result.Diagnostics.Select(d => d.Format())));
+        Assert.Equal(3, result.Unit.Imports.Count);
+        Assert.Equal("std.math", result.Unit.Imports[1].Target);
+        Assert.Equal(ImportKind.StandardLibrary, result.Unit.Imports[1].Kind);
+        Assert.Equal("std.io", result.Unit.Imports[2].Target);
+        Assert.Equal("input", result.Unit.Imports[2].Alias);
+        Assert.Equal(5, result.Unit.Usings.Count);
+        Assert.Equal("System.IO", result.Unit.Usings[0].Target);
+        Assert.Null(result.Unit.Usings[0].Alias);
+        Assert.Equal("System.Numerics", result.Unit.Usings[1].Target);
+        Assert.Equal("Num", result.Unit.Usings[1].Alias);
+        Assert.Equal("System.Text", result.Unit.Usings[2].Target);
+        Assert.Equal("Alias", result.Unit.Usings[2].Alias);
+        Assert.Equal("std.text", result.Unit.Usings[3].Target);
+        Assert.Equal("Game.Core", result.Unit.Usings[4].Target);
+    }
+
+    [Fact]
+    public void RejectsUsingDirectivesInsideFunctions()
+    {
+        var result = Parse("fn main() {\n    using System.IO\n}");
+        Assert.True(result.HasErrors);
+        Assert.Contains(result.Diagnostics, d => d.Code == "VEY2110");
+    }
+
+    [Fact]
     public void PreservesComments()
     {
         var result = Parse("// hello\n/* block */\nfn main() {\n    print(1) // trailing\n}");

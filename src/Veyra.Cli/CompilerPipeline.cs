@@ -350,6 +350,7 @@ public static class CompilerPipeline
         {
             var parsed = parsedByPath[file];
             combined.Imports.AddRange(parsed.Unit.Imports);
+            combined.Usings.AddRange(parsed.Unit.Usings);
             combined.Declarations.AddRange(parsed.Unit.Declarations);
         }
         foreach (var file in files)

@@ -90,7 +90,19 @@ public sealed partial class SemanticAnalyzer
             _model.Symbols[identifier] = symbol;
             return TypeOfSymbol(symbol);
         }
-        if (_types.ContainsKey(identifier.Name) || _nativeStructs.ContainsKey(identifier.Name) || _nativeEnums.ContainsKey(identifier.Name))
+        if (TryResolveUsingStaticValue(identifier.Name, identifier.Span, out var usingMember))
+        {
+            if (usingMember is null) return ErrorType.Instance;
+            _model.IdentifierMembers[identifier] = usingMember;
+            return usingMember.Type;
+        }
+        if (TryResolveVeyraTypeSymbol(identifier.Name, identifier.Span, out var typeSymbol))
+        {
+            if (typeSymbol is null) return ErrorType.Instance;
+            Error("VEY3076", $"'{identifier.Name}' is a type, not a value.", identifier.Span);
+            return ErrorType.Instance;
+        }
+        if (_nativeStructs.ContainsKey(identifier.Name) || _nativeEnums.ContainsKey(identifier.Name))
         {
             Error("VEY3076", $"'{identifier.Name}' is a type, not a value.", identifier.Span);
             return ErrorType.Instance;
@@ -591,15 +603,24 @@ public sealed partial class SemanticAnalyzer
     {
         if (!TryGetDottedName(target, out var name)) return null;
         var firstDot = name.IndexOf('.');
+        var first = firstDot < 0 ? name : name[..firstDot];
+        if (LookupValueSymbol(first) is not null) return null;
+
+        if (TryResolveStdModuleType(name, target.Span, out var stdModuleInfo))
+        {
+            if (stdModuleInfo is null) return new TypeTarget { IsError = true };
+            return new TypeTarget { External = stdModuleInfo };
+        }
+
+        if (TryResolveVeyraTypeSymbol(name, target.Span, out var symbol))
+        {
+            if (symbol is null) return new TypeTarget { IsError = true };
+            if (symbol is EnumSymbol enumSymbol) return new TypeTarget { Symbol = enumSymbol };
+            return new TypeTarget { Symbol = symbol };
+        }
+
         if (firstDot < 0)
         {
-            if (LookupValueSymbol(name) is not null) return null;
-            if (_types.TryGetValue(name, out var symbol))
-            {
-                if (!CheckAccessible(symbol, target.Span)) return null;
-                if (symbol is EnumSymbol enumSymbol) return new TypeTarget { Symbol = enumSymbol };
-                return new TypeTarget { Symbol = symbol };
-            }
             if (_nativeEnums.TryGetValue(name, out var nativeEnum)) return new TypeTarget { NativeEnum = nativeEnum };
             if (_nativeStructs.TryGetValue(name, out var nativeStruct)) return new TypeTarget { NativeStruct = nativeStruct };
             if (_builtinExceptions.TryGetValue(name, out var alias))
@@ -608,37 +629,26 @@ public sealed partial class SemanticAnalyzer
                 var aliasInfo = _metadata.FindTypeByCSharpName(aliasExternal);
                 return new TypeTarget { External = aliasInfo, ExternalType = aliasExternal };
             }
-            var info = FindExternalType(name);
-            return info is null ? null : new TypeTarget { External = info };
         }
-        else
-        {
-            var first = name[..firstDot];
-            if (LookupValueSymbol(first) is not null) return null;
-            if (ResolveQualifiedTypeSymbol(name) is { } qualifiedType)
-            {
-                if (!CheckAccessible(qualifiedType, target.Span)) return null;
-                return new TypeTarget { Symbol = qualifiedType };
-            }
-            var info = _metadata.FindType(name, _namespaces);
-            return info is null ? null : new TypeTarget { External = info };
-        }
-    }
 
-    private ExternalTypeInfo? FindExternalType(string name)
-    {
-        var info = _metadata.FindType(name, _namespaces);
-        if (info is not null) return info;
+        if (TryResolveExternalType(name, target.Span, out var info))
+        {
+            if (info is null) return new TypeTarget { IsError = true };
+            return new TypeTarget { External = info };
+        }
+
         // Runtime-provided asset API is always available without an import.
-        if (name == "Assets")
-            return _metadata.FindType("Assets", new[] { "Veyra.Runtime" });
-        if (name == "VeyraRuntime" || name == "Std")
-            return _metadata.FindType(name, new[] { "Veyra.Runtime" });
+        if (firstDot < 0 && (name == "Assets" || name == "VeyraRuntime" || name == "Std"))
+        {
+            var runtimeInfo = _metadata.FindType(name, new[] { "Veyra.Runtime" });
+            if (runtimeInfo is not null) return new TypeTarget { External = runtimeInfo };
+        }
         return null;
     }
 
     private sealed class TypeTarget
     {
+        public bool IsError { get; init; }
         public TypeSymbol? Symbol { get; init; }
         public NativeEnum? NativeEnum { get; init; }
         public NativeStruct? NativeStruct { get; init; }
@@ -646,12 +656,84 @@ public sealed partial class SemanticAnalyzer
         public ExternalType? ExternalType { get; init; }
     }
 
+    private bool TryResolveUsingStaticValue(string name, SourceSpan span, out ResolvedMember? member)
+    {
+        member = null;
+        var stdMatches = new List<(string Module, ExternalMemberInfo Member)>();
+        foreach (var module in _usingStdModules)
+        {
+            var info = _metadata.FindType(StandardLibrary.MetadataTypeName(module), Array.Empty<string>());
+            if (info is null) continue;
+            foreach (var property in _metadata.FindProperties(info, name, staticOnly: true))
+                stdMatches.Add((module, property));
+            if (!stdMatches.Any(m => m.Module == module))
+            {
+                foreach (var field in _metadata.FindFields(info, name, staticOnly: true))
+                    stdMatches.Add((module, field));
+            }
+        }
+        if (stdMatches.Count > 0)
+        {
+            var distinctStd = stdMatches.GroupBy(m => m.Module + "|" + m.Member.DeclaringType.CSharpName + "|" + m.Member.CSharpName).Select(g => g.First()).ToList();
+            if (distinctStd.Count > 1)
+            {
+                var modules = string.Join(" and ", distinctStd.Select(m => $"'std.{m.Module}.{m.Member.CSharpName}'"));
+                Error("VEY3120", $"Constant '{name}' is ambiguous between {modules}. Use a qualified name.", span);
+                return true;
+            }
+            var chosen = distinctStd[0];
+            member = CreateStaticExternalMember(chosen.Member);
+            return true;
+        }
+
+        var dotnetMatches = new List<ExternalMemberInfo>();
+        foreach (var ns in _usingDotNetNamespaces)
+        {
+            foreach (var type in _metadata.FindTypesInNamespace(ns))
+            {
+                var properties = _metadata.FindProperties(type, name, staticOnly: true);
+                if (properties.Count > 0)
+                {
+                    dotnetMatches.AddRange(properties);
+                    continue;
+                }
+                dotnetMatches.AddRange(_metadata.FindFields(type, name, staticOnly: true));
+            }
+        }
+        if (dotnetMatches.Count > 0)
+        {
+            var distinctDotNet = dotnetMatches.GroupBy(m => m.DeclaringType.CSharpName + "|" + m.CSharpName).Select(g => g.First()).ToList();
+            if (distinctDotNet.Count > 1)
+            {
+                var owners = string.Join(" and ", distinctDotNet.Select(m => $"'{m.DeclaringType.DisplayName}.{m.CSharpName}'"));
+                Error("VEY3120", $"Member '{name}' is ambiguous between {owners}. Use a qualified name.", span);
+                return true;
+            }
+            member = CreateStaticExternalMember(distinctDotNet[0]);
+            return true;
+        }
+        return false;
+    }
+
+    private static ResolvedMember CreateStaticExternalMember(ExternalMemberInfo info) => new()
+    {
+        Kind = info.IsField ? MemberKind.StaticExternalField : MemberKind.StaticExternalProperty,
+        CsMemberName = info.CSharpName,
+        DeclaringTypeCsName = info.DeclaringType.CSharpName,
+        Type = info.Type,
+        IsStatic = true,
+        IsWritable = false,
+    };
+
     private VeyraType CheckMemberAccess(MemberAccessExpression member)
     {
         // Static access through a type or enum name.
         var typeTarget = TryResolveTypeTarget(member.Target);
         if (typeTarget is not null)
+        {
+            if (typeTarget.IsError) return ErrorType.Instance;
             return CheckTypeTargetMemberAccess(member, typeTarget);
+        }
 
         var targetType = CheckExpression(member.Target, null);
         if (targetType is ErrorType) return ErrorType.Instance;
@@ -790,6 +872,7 @@ public sealed partial class SemanticAnalyzer
 
     private VeyraType CheckTypeTargetMemberAccess(MemberAccessExpression member, TypeTarget target)
     {
+        if (target.IsError) return ErrorType.Instance;
         if (target.Symbol is EnumSymbol enumSymbol)
         {
             var enumMember = enumSymbol.FindMember(member.MemberName);
@@ -1462,6 +1545,7 @@ public sealed partial class SemanticAnalyzer
             IsLambda = true,
             Lambda = lambda,
             ExpectedReturnType = expectedReturn,
+            Namespace = CurrentNamespaceForLookup,
         };
         var declaredParamTypes = new List<VeyraType>();
         PushScope(isFunctionBoundary: true);

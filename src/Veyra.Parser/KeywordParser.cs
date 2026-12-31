@@ -37,10 +37,11 @@ public sealed class KeywordParser : ParserBase
         if (CheckKeyword("break")) return ParseBreakStatement();
         if (CheckKeyword("continue")) return ParseContinueStatement();
 
-        if (CheckKeyword("import"))
+        if (CheckKeyword("import") || CheckKeyword("using"))
         {
             var kw = Advance();
-            Error("VEY2110", "'import' is only allowed at the top level.", kw.Span);
+            var word = kw.Text == "using" ? "using" : "import";
+            Error("VEY2110", $"'{word}' is only allowed at the top level.", kw.Span);
             SkipToLineEnd();
             return new BlockStatement(kw.Span);
         }

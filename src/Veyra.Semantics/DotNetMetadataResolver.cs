@@ -70,6 +70,7 @@ public sealed class DotNetMetadataResolver
 {
     private readonly CSharpCompilation _compilation;
     private readonly Dictionary<string, ExternalTypeInfo?> _typeCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<ExternalTypeInfo>> _typeCandidatesCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExternalTypeInfo> _infoBySymbol = new(StringComparer.Ordinal);
 
     public DotNetMetadataResolver(IEnumerable<string> extraReferencePaths, string? runtimeAssemblyPath)
@@ -128,6 +129,18 @@ public sealed class DotNetMetadataResolver
             case INamedTypeSymbol named when named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T && named.TypeArguments.Length == 1:
                 return MapToVeyra(named.TypeArguments[0]);
             case INamedTypeSymbol named:
+                if (named.ContainingNamespace?.ToDisplayString() == "Veyra.Runtime" && named.TypeArguments.Length == 1)
+                {
+                    var element = MapToVeyra(named.TypeArguments[0]);
+                    switch (named.Name)
+                    {
+                        case "VeyraList": return new ListType(element);
+                        case "VeyraSet": return new SetType(element);
+                        case "VeyraDict": return new DictType(element);
+                    }
+                }
+                if (named.ContainingNamespace?.ToDisplayString() == "Veyra.Runtime" && named.Name == "VeyraDynamicList")
+                    return PrimitiveType.Dynamic;
                 switch (named.SpecialType)
                 {
                     case SpecialType.System_Int32: return PrimitiveType.Int;
@@ -156,36 +169,79 @@ public sealed class DotNetMetadataResolver
 
     public ExternalTypeInfo? FindType(string name, IReadOnlyList<string> importedNamespaces)
     {
-        var key = name + "|" + string.Join(",", importedNamespaces);
-        if (_typeCache.TryGetValue(key, out var cached)) return cached;
+        var candidates = FindTypes(name, importedNamespaces);
+        return candidates.Count > 0 ? candidates[0] : null;
+    }
 
-        ExternalTypeInfo? info = null;
+    /// <summary>
+    /// Returns every publicly accessible .NET type that matches <paramref name="name"/> in the
+    /// supplied namespaces. Multiple distinct results mean an ambiguous simple name.
+    /// </summary>
+    public IReadOnlyList<ExternalTypeInfo> FindTypes(string name, IReadOnlyList<string> importedNamespaces)
+    {
+        var key = name + "|" + string.Join(",", importedNamespaces);
+        if (_typeCandidatesCache.TryGetValue(key, out var cached)) return cached;
+
+        var results = new List<ExternalTypeInfo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(INamedTypeSymbol? symbol)
+        {
+            if (symbol is null || !IsPubliclyAccessible(symbol)) return;
+            var info = GetInfo(symbol);
+            if (seen.Add(info.CSharpName)) results.Add(info);
+        }
+
         if (!name.Contains('.') && !name.Contains('+'))
         {
             foreach (var ns in importedNamespaces)
-            {
-                var symbol = _compilation.GetTypeByMetadataName(ns + "." + name);
-                if (symbol is not null)
-                {
-                    info = GetInfo(symbol);
-                    break;
-                }
-            }
+                Add(_compilation.GetTypeByMetadataName(ns + "." + name));
         }
         else
         {
-            INamedTypeSymbol? symbol = null;
             foreach (var ns in importedNamespaces)
-            {
-                symbol = FindTypeSymbol(ns + "." + name);
-                if (symbol is not null) break;
-            }
-            symbol ??= FindTypeSymbol(name);
-            if (symbol is not null) info = GetInfo(symbol);
+                Add(FindTypeSymbol(ns + "." + name));
+            Add(FindTypeSymbol(name));
         }
 
-        _typeCache[key] = info;
-        return info;
+        _typeCache[key] = results.Count == 0 ? null : results[0];
+        _typeCandidatesCache[key] = results;
+        return results;
+    }
+
+    private static bool IsPubliclyAccessible(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.DeclaredAccessibility != Accessibility.Public) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Returns true when the .NET metadata contains the namespace.</summary>
+    public bool NamespaceExists(string name)
+    {
+        INamespaceSymbol? current = _compilation.GlobalNamespace;
+        foreach (var part in name.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = current.GetNamespaceMembers().FirstOrDefault(n => n.Name == part);
+            if (current is null) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Returns all publicly accessible top-level types declared in a .NET namespace.</summary>
+    public IReadOnlyList<ExternalTypeInfo> FindTypesInNamespace(string name)
+    {
+        INamespaceSymbol? current = _compilation.GlobalNamespace;
+        foreach (var part in name.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = current.GetNamespaceMembers().FirstOrDefault(n => n.Name == part);
+            if (current is null) return Array.Empty<ExternalTypeInfo>();
+        }
+        return current.GetTypeMembers()
+            .Where(IsPubliclyAccessible)
+            .Select(GetInfo)
+            .ToList();
     }
 
     /// <summary>Finds a type by metadata name, including nested types written with dots such as <c>System.Environment.SpecialFolder</c>.</summary>

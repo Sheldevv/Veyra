@@ -2,6 +2,16 @@ using System.Collections;
 
 namespace Veyra.Runtime;
 
+/// <summary>Non-generic view of a Veyra dictionary, used by dynamic runtime helpers and standard modules.</summary>
+public interface IVeyraDictionary
+{
+    int Count { get; }
+    IEnumerable<string> KeyNames { get; }
+    object? GetObject(string key);
+    void SetObject(string key, object? value);
+    bool ContainsObject(string key);
+}
+
 /// <summary>Dynamic-size typed list used by Veyra's <c>T[]</c> type.</summary>
 public sealed class VeyraList<T> : IEnumerable<T>, IList
 {
@@ -134,7 +144,7 @@ public sealed class VeyraSet<T> : IEnumerable<T>
 }
 
 /// <summary>Insertion-ordered string-keyed dictionary used by Veyra dictionary/object literals.</summary>
-public sealed class VeyraDict<TValue> : IEnumerable<KeyValuePair<string, TValue>>
+public sealed class VeyraDict<TValue> : IEnumerable<KeyValuePair<string, TValue>>, IVeyraDictionary
 {
     private readonly List<string> _order = new();
     private readonly Dictionary<string, TValue> _values = new(StringComparer.Ordinal);
@@ -176,6 +186,12 @@ public sealed class VeyraDict<TValue> : IEnumerable<KeyValuePair<string, TValue>
 
     public IEnumerable<string> Keys => _order;
     public IEnumerable<TValue> Values => _order.Select(k => _values[k]);
+
+    int IVeyraDictionary.Count => _order.Count;
+    IEnumerable<string> IVeyraDictionary.KeyNames => _order;
+    bool IVeyraDictionary.ContainsObject(string key) => _values.ContainsKey(key);
+    object? IVeyraDictionary.GetObject(string key) => _values.TryGetValue(key, out var value) ? value : throw new KeyNotFoundException($"Key '{key}' was not found in the dictionary.");
+    void IVeyraDictionary.SetObject(string key, object? value) => this[key] = (TValue)value!;
 
     public IEnumerator<KeyValuePair<string, TValue>> GetEnumerator()
     {

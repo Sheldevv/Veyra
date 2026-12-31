@@ -48,6 +48,13 @@ public sealed partial class SemanticAnalyzer
     private readonly Stack<FunctionContext> _contextStack = new();
     private readonly HashSet<string> _declaredNamespaces = new(StringComparer.Ordinal);
     private readonly HashSet<string> _importedNamespaces = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usingVeyraNamespaces = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usingDotNetNamespaces = new(StringComparer.Ordinal);
+    private readonly List<string> _usingStdModules = new();
+    private readonly HashSet<string> _availableStdModules = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _namespaceAliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _stdAliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TypeSymbol> _typesByNamespace = new(StringComparer.Ordinal);
     private readonly Dictionary<Declaration, string> _declarationNamespaces = new();
     private string _currentNamespace = "";
     private Scope _currentScope = null!;
@@ -175,6 +182,8 @@ public sealed partial class SemanticAnalyzer
     {
         _currentScope = new Scope(null, isGlobal: true);
         ProcessImports();
+        CollectNamespaceNames(_unit.Declarations);
+        ProcessUsings();
         CollectTypeShells();
         ResolveBaseTypes();
         BuildMembersAndSignatures();
@@ -213,21 +222,32 @@ public sealed partial class SemanticAnalyzer
     {
         foreach (var import in _unit.Imports)
         {
-            var resolved = new ResolvedImport { Directive = import, Kind = import.Kind, Target = import.Target, LibraryName = import.LibraryName };
+            var resolved = new ResolvedImport { Directive = import, Kind = import.Kind, Target = import.Target, LibraryName = import.LibraryName, Alias = import.Alias };
             switch (import.Kind)
             {
                 case ImportKind.StandardLibrary:
-                    _stdImported = true;
-                    _model.UsesStd = true;
-                    foreach (var ns in new[] { "System.IO", "System.Collections.Generic", "System.Linq", "System.Text" })
+                    if (StandardLibrary.IsLegacyTarget(import.Target))
                     {
-                        if (!_namespaces.Contains(ns)) _namespaces.Add(ns);
+                        EnableLegacyStd();
+                    }
+                    else if (StandardLibrary.TryGetModule(import.Target, out var importedModule))
+                    {
+                        _availableStdModules.Add(importedModule);
+                        _model.StdModules.Add(importedModule);
+                        if (import.Alias is { Length: > 0 } stdAlias)
+                            TryRegisterAlias(stdAlias, importedModule, import.AliasSpan, isStd: true);
+                    }
+                    else
+                    {
+                        Error("VEY3123", $"Unknown standard library module '{import.Target}'. Supported modules: {string.Join(", ", StandardLibrary.ModuleNames.Select(m => "std." + m))}.", import.Span);
                     }
                     break;
                 case ImportKind.DotNetNamespace:
                     if (!_namespaces.Contains(import.Target)) _namespaces.Add(import.Target);
                     if (!_model.DotNetNamespaces.Contains(import.Target)) _model.DotNetNamespaces.Add(import.Target);
                     _importedNamespaces.Add(import.Target);
+                    if (import.Alias is { Length: > 0 } namespaceAlias)
+                        TryRegisterAlias(namespaceAlias, import.Target, import.AliasSpan, isStd: false);
                     break;
                 case ImportKind.NativeLibrary:
                     LoadNativeHeader(import, resolved);
@@ -237,6 +257,110 @@ public sealed partial class SemanticAnalyzer
                     break;
             }
             _model.Imports.Add(resolved);
+        }
+    }
+
+    private void EnableLegacyStd()
+    {
+        _stdImported = true;
+        _model.UsesStd = true;
+        foreach (var ns in new[] { "System.IO", "System.Collections.Generic", "System.Linq", "System.Text" })
+        {
+            if (!_namespaces.Contains(ns)) _namespaces.Add(ns);
+        }
+        foreach (var module in StandardLibrary.ModuleNames)
+        {
+            _availableStdModules.Add(module);
+            _model.StdModules.Add(module);
+        }
+    }
+
+    private void CollectNamespaceNames(IEnumerable<Declaration> declarations)
+    {
+        foreach (var declaration in declarations)
+        {
+            if (declaration is not NamespaceDeclaration namespaceDeclaration) continue;
+            _declaredNamespaces.Add(namespaceDeclaration.Name);
+            CollectNamespaceNames(namespaceDeclaration.Declarations);
+        }
+    }
+
+    private bool TryRegisterAlias(string alias, string target, SourceSpan span, bool isStd)
+    {
+        if (alias.Length == 0) return false;
+        var aliases = isStd ? _stdAliases : _namespaceAliases;
+        if (aliases.TryGetValue(alias, out var existing))
+        {
+            if (existing == target) return true;
+            var kind = isStd ? "Standard library alias" : "Namespace alias";
+            Error("VEY3122", $"{kind} '{alias}' is already used for '{existing}' and cannot also refer to '{target}'.", span);
+            return false;
+        }
+        aliases[alias] = target;
+        return true;
+    }
+
+    private void ProcessUsings()
+    {
+        foreach (var directive in _unit.Usings)
+        {
+            var target = directive.Target;
+            if (string.IsNullOrWhiteSpace(target)) continue;
+            var resolved = new ResolvedUsing { Directive = directive, Target = target, Alias = directive.Alias };
+            if (StandardLibrary.IsLegacyTarget(target))
+            {
+                EnableLegacyStd();
+                resolved.Kind = UsingKind.StandardLibrary;
+            }
+            else if (StandardLibrary.IsModule(target))
+            {
+                StandardLibrary.TryGetModule(target, out var module);
+                _availableStdModules.Add(module);
+                _model.StdModules.Add(module);
+                resolved.Kind = UsingKind.StdModule;
+                if (directive.Alias is { Length: > 0 } stdAlias)
+                {
+                    TryRegisterAlias(stdAlias, module, directive.AliasSpan, isStd: true);
+                }
+                else
+                {
+                    if (!_usingStdModules.Contains(module)) _usingStdModules.Add(module);
+                    _model.UsedStdModules.Add(module);
+                }
+            }
+            else if (_declaredNamespaces.Contains(target))
+            {
+                resolved.Kind = UsingKind.VeyraNamespace;
+                if (directive.Alias is { Length: > 0 } veiraAlias)
+                {
+                    TryRegisterAlias(veiraAlias, target, directive.AliasSpan, isStd: false);
+                }
+                else
+                {
+                    _usingVeyraNamespaces.Add(target);
+                    _model.UsingNamespaces.Add(target);
+                }
+            }
+            else if (_metadata.NamespaceExists(target))
+            {
+                resolved.Kind = UsingKind.DotNetNamespace;
+                if (directive.Alias is { Length: > 0 } dotnetAlias)
+                {
+                    TryRegisterAlias(dotnetAlias, target, directive.AliasSpan, isStd: false);
+                }
+                else
+                {
+                    _usingDotNetNamespaces.Add(target);
+                    _model.UsingDotNetNamespaces.Add(target);
+                    if (!_namespaces.Contains(target)) _namespaces.Add(target);
+                }
+            }
+            else
+            {
+                Error("VEY3121", $"Namespace '{target}' was not found for 'using'. Check the namespace name and that required packages are restored.", directive.TargetSpan);
+                continue;
+            }
+            _model.Usings.Add(resolved);
         }
     }
 
@@ -372,10 +496,11 @@ public sealed partial class SemanticAnalyzer
             {
                 case ClassDeclaration c:
                 {
-                    if (ValidateTypeName(c.Name, c.NameSpan))
+                    if (ValidateTypeName(c.Name, c.NameSpan, ns))
                     {
                         var symbol = new ClassSymbol(c.Name, c.NameSpan, c, c.Span) { Visibility = c.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + c.Name };
                         _types[c.Name] = symbol;
+                        _typesByNamespace[TypeKey(ns, c.Name)] = symbol;
                         _model.Classes.Add(symbol);
                         _model.Symbols[c] = symbol;
                     }
@@ -383,10 +508,11 @@ public sealed partial class SemanticAnalyzer
                 }
                 case StructDeclaration st:
                 {
-                    if (ValidateTypeName(st.Name, st.NameSpan))
+                    if (ValidateTypeName(st.Name, st.NameSpan, ns))
                     {
                         var symbol = new StructSymbol(st.Name, st.NameSpan, st, st.Span) { Visibility = st.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + st.Name };
                         _types[st.Name] = symbol;
+                        _typesByNamespace[TypeKey(ns, st.Name)] = symbol;
                         _model.Structs.Add(symbol);
                         _model.Symbols[st] = symbol;
                     }
@@ -394,9 +520,10 @@ public sealed partial class SemanticAnalyzer
                 }
                 case EnumDeclaration e:
                 {
-                    if (!ValidateTypeName(e.Name, e.NameSpan)) break;
+                    if (!ValidateTypeName(e.Name, e.NameSpan, ns)) break;
                     var symbol = new EnumSymbol(e.Name, e.NameSpan, e, e.Span) { Visibility = e.Visibility, Namespace = ns.Length == 0 ? null : ns, CSharpTypeName = prefix + e.Name };
                     _types[e.Name] = symbol;
+                    _typesByNamespace[TypeKey(ns, e.Name)] = symbol;
                     _model.Enums.Add(symbol);
                     _model.Symbols[e] = symbol;
                     ResolveEnumValues(symbol, e);
@@ -406,32 +533,196 @@ public sealed partial class SemanticAnalyzer
         }
     }
 
+    private static string TypeKey(string? ns, string name) => (ns ?? "") + "\u0000" + name;
+
+    private string CurrentNamespaceForLookup =>
+        _contextStack.Count > 0 && !string.IsNullOrEmpty(_contextStack.Peek().Namespace)
+            ? _contextStack.Peek().Namespace
+            : _currentNamespace;
+
+    private string ExpandNamespaceAlias(string name)
+    {
+        var dot = name.IndexOf('.');
+        var first = dot < 0 ? name : name[..dot];
+        if (_namespaceAliases.TryGetValue(first, out var target))
+            return dot < 0 ? target : target + name[dot..];
+        return name;
+    }
+
+    private static bool IsAccessibleSilently(Symbol symbol, SourceSpan use) =>
+        symbol.Visibility != Visibility.Private ||
+        string.Equals(symbol.Span.FilePath, use.FilePath, StringComparison.Ordinal);
+
+    private string QualifiedVeyraName(TypeSymbol symbol) =>
+        string.IsNullOrEmpty(symbol.Namespace) ? symbol.Name : $"{symbol.Namespace}.{symbol.Name}";
+
+    private bool SelectVeyraTypeCandidate(List<TypeSymbol> candidates, string name, SourceSpan span, out TypeSymbol? symbol, bool reportErrors)
+    {
+        symbol = null;
+        var accessible = candidates.Where(c => IsAccessibleSilently(c, span)).Distinct().ToList();
+        if (accessible.Count == 0)
+        {
+            if (reportErrors) CheckAccessible(candidates[0], span);
+            return true;
+        }
+        if (accessible.Count > 1)
+        {
+            if (reportErrors)
+            {
+                var names = string.Join(" and ", accessible.Select(c => $"'{QualifiedVeyraName(c)}'"));
+                Error("VEY3120", $"Type '{name}' is ambiguous between {names}. Use a qualified name or an alias.", span);
+            }
+            return true;
+        }
+        if (reportErrors && !CheckAccessible(accessible[0], span)) return true;
+        symbol = accessible[0];
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves a Veyra type name, including names exposed by <c>using</c> and legacy imported namespaces.
+    /// Returns false when no candidate exists; returns true with a null symbol when an error was reported.
+    /// </summary>
+    private bool TryResolveVeyraTypeSymbol(string name, SourceSpan span, out TypeSymbol? symbol, bool reportErrors = true)
+    {
+        symbol = null;
+        var expanded = ExpandNamespaceAlias(name);
+        var currentNamespace = CurrentNamespaceForLookup;
+        if (expanded.Contains('.'))
+        {
+            var lastDot = expanded.LastIndexOf('.');
+            if (lastDot <= 0 || lastDot == expanded.Length - 1) return false;
+            var ns = expanded[..lastDot];
+            var simple = expanded[(lastDot + 1)..];
+            var candidates = new List<TypeSymbol>();
+            void AddNamespace(string candidateNamespace)
+            {
+                if (_typesByNamespace.TryGetValue(TypeKey(candidateNamespace, simple), out var candidate) && !candidates.Contains(candidate))
+                    candidates.Add(candidate);
+            }
+            if (_typesByNamespace.ContainsKey(TypeKey(ns, simple))) AddNamespace(ns);
+            if (candidates.Count == 0)
+            {
+                var prefixes = new List<string>();
+                if (currentNamespace.Length > 0) prefixes.Add(currentNamespace);
+                prefixes.AddRange(_usingVeyraNamespaces);
+                prefixes.AddRange(_importedNamespaces);
+                foreach (var prefix in prefixes.Distinct(StringComparer.Ordinal))
+                    AddNamespace(prefix + "." + ns);
+            }
+            if (candidates.Count == 0) return false;
+            return SelectVeyraTypeCandidate(candidates, name, span, out symbol, reportErrors);
+        }
+
+        if (_typesByNamespace.TryGetValue(TypeKey(currentNamespace, expanded), out var local))
+            return SelectVeyraTypeCandidate(new List<TypeSymbol> { local }, name, span, out symbol, reportErrors);
+        if (_typesByNamespace.TryGetValue(TypeKey("", expanded), out var global))
+            return SelectVeyraTypeCandidate(new List<TypeSymbol> { global }, name, span, out symbol, reportErrors);
+
+        var scoped = new List<TypeSymbol>();
+        foreach (var ns in _usingVeyraNamespaces.Concat(_importedNamespaces))
+        {
+            if (_typesByNamespace.TryGetValue(TypeKey(ns, expanded), out var candidate) && !scoped.Contains(candidate))
+                scoped.Add(candidate);
+        }
+        if (scoped.Count == 0) return false;
+        return SelectVeyraTypeCandidate(scoped, name, span, out symbol, reportErrors);
+    }
+
     /// <summary>Finds a type by its namespace-qualified name such as <c>MyGame.Math.Player</c>.</summary>
     private TypeSymbol? ResolveQualifiedTypeSymbol(string qualifiedName)
     {
-        var lastDot = qualifiedName.LastIndexOf('.');
-        if (lastDot <= 0 || lastDot == qualifiedName.Length - 1) return null;
-        var ns = qualifiedName[..lastDot];
-        var simple = qualifiedName[(lastDot + 1)..];
-        return _types.TryGetValue(simple, out var symbol) && symbol.Namespace == ns ? symbol : null;
+        if (TryResolveVeyraTypeSymbol(qualifiedName, SourceSpan.Synthetic(), out var symbol, reportErrors: false)) return symbol;
+        return null;
     }
 
-    /// <summary>Functions visible by simple name from the current namespace: same namespace, imported namespaces, then global.</summary>
+    /// <summary>Resolves a .NET type through the imported/used namespace list and reports ambiguous simple names.</summary>
+    private bool TryResolveExternalType(string name, SourceSpan span, out ExternalTypeInfo? info, bool reportErrors = true)
+    {
+        info = null;
+        var expanded = ExpandNamespaceAlias(name);
+        var candidates = _metadata.FindTypes(expanded, _namespaces);
+        if (candidates.Count == 0) return false;
+        if (candidates.Count > 1)
+        {
+            if (reportErrors)
+            {
+                var names = string.Join(" and ", candidates.Select(c => $"'{c.DisplayName}'"));
+                Error("VEY3120", $"Type '{name}' is ambiguous between {names}. Use a qualified name or an alias.", span);
+            }
+            return true;
+        }
+        info = candidates[0];
+        return true;
+    }
+
+    private bool TryResolveStdModulePath(string dottedName, SourceSpan span, out string module)
+    {
+        module = "";
+        if (dottedName.StartsWith("std.", StringComparison.Ordinal))
+        {
+            var rest = dottedName["std.".Length..];
+            if (rest.Contains('.')) return false;
+            if (!StandardLibrary.TryGetModule(rest, out module))
+            {
+                Error("VEY3123", $"Unknown standard library module 'std.{rest}'. Supported modules: {string.Join(", ", StandardLibrary.ModuleNames.Select(m => "std." + m))}.", span);
+                return true;
+            }
+            if (!_availableStdModules.Contains(module))
+            {
+                Error("VEY3123", $"Standard library module 'std.{module}' is not imported. Add 'import std.{module}' or 'using std.{module}'.", span);
+                return true;
+            }
+            return true;
+        }
+        if (_stdAliases.TryGetValue(dottedName, out var aliasModule))
+        {
+            module = aliasModule;
+            if (!_availableStdModules.Contains(module))
+            {
+                Error("VEY3123", $"Standard library module '{module}' is not imported. Add 'import std.{module}' or 'using std.{module}'.", span);
+                return true;
+            }
+            return true;
+        }
+        if (!dottedName.Contains('.') && StandardLibrary.IsModule(dottedName) && _availableStdModules.Contains(dottedName))
+        {
+            module = dottedName;
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryResolveStdModuleType(string dottedName, SourceSpan span, out ExternalTypeInfo? info)
+    {
+        info = null;
+        if (!TryResolveStdModulePath(dottedName, span, out var resolvedModule)) return false;
+        if (resolvedModule.Length == 0) return true; // an error was reported
+        info = _metadata.FindType(StandardLibrary.MetadataTypeName(resolvedModule), Array.Empty<string>());
+        if (info is null)
+        {
+            Error("VEY3123", $"Standard library module '{resolvedModule}' is unavailable because the Veyra.Runtime metadata could not be loaded.", span);
+            return true;
+        }
+        return true;
+    }
+
+    /// <summary>Functions visible by simple name from the current namespace: same namespace, used/imported namespaces, then global.</summary>
     private List<FunctionSymbol> LookupFunctions(string simpleName)
     {
         if (!_functionsByName.TryGetValue(simpleName, out var all) || all.Count == 0) return new List<FunctionSymbol>();
-        var current = _currentNamespace;
+        var current = CurrentNamespaceForLookup;
         var result = new List<FunctionSymbol>();
         foreach (var fn in all)
         {
             var ns = fn.Namespace ?? "";
-            if (ns.Length == 0 || ns == current || _importedNamespaces.Contains(ns)) result.Add(fn);
+            if (ns.Length == 0 || ns == current || _importedNamespaces.Contains(ns) || _usingVeyraNamespaces.Contains(ns)) result.Add(fn);
         }
-        // Prefer the innermost scope: current namespace first, then imported namespaces, then global functions.
+        // Prefer the innermost scope: current namespace first, then used/imported namespaces, then global functions.
         return result.OrderBy(f => (f.Namespace ?? "").Length == 0 ? 2 : (f.Namespace == current ? 0 : 1)).ToList();
     }
 
-    private bool ValidateTypeName(string name, SourceSpan span)
+    private bool ValidateTypeName(string name, SourceSpan span, string ns)
     {
         if (name.Length == 0) return false;
         if (PrimitiveType.IsPrimitiveName(name) || name == "void")
@@ -439,7 +730,7 @@ public sealed partial class SemanticAnalyzer
             Error("VEY3001", $"'{name}' is a built-in type name and cannot be declared as a type.", span);
             return false;
         }
-        if (_types.ContainsKey(name))
+        if (_typesByNamespace.ContainsKey(TypeKey(ns, name)))
         {
             Error("VEY3003", $"Type '{name}' is already declared.", span);
             return false;
@@ -602,7 +893,7 @@ public sealed partial class SemanticAnalyzer
 
     private void AddFunctionSymbol(FunctionSymbol fn, SourceSpan span)
     {
-        if (_types.TryGetValue(fn.Name, out var existingType) && (existingType.Namespace ?? "") == (fn.Namespace ?? ""))
+        if (_typesByNamespace.ContainsKey(TypeKey(fn.Namespace, fn.Name)))
         {
             Error("VEY3003", $"'{fn.Name}' is already declared as a type and cannot be used as a function name.", span);
             return;
@@ -1336,15 +1627,10 @@ public sealed partial class SemanticAnalyzer
             case NamedTypeNode named:
             {
                 if (PrimitiveType.FromName(named.Name) is { } primitive) return primitive;
-                if (_types.TryGetValue(named.Name, out var typeSymbol))
+                if (TryResolveVeyraTypeSymbol(named.Name, named.Span, out var typeSymbol))
                 {
-                    if (!CheckAccessible(typeSymbol, named.Span)) return ErrorType.Instance;
+                    if (typeSymbol is null) return ErrorType.Instance;
                     return typeSymbol.Type;
-                }
-                if (named.Name.Contains('.') && ResolveQualifiedTypeSymbol(named.Name) is { } qualifiedType)
-                {
-                    if (!CheckAccessible(qualifiedType, named.Span)) return ErrorType.Instance;
-                    return qualifiedType.Type;
                 }
                 if (!named.Name.Contains('.'))
                 {
@@ -1353,8 +1639,11 @@ public sealed partial class SemanticAnalyzer
                     if (_builtinExceptions.TryGetValue(named.Name, out var alias))
                         return new ExternalType(alias.Clr, alias.Display, isValueType: false);
                 }
-                var external = _metadata.FindType(named.Name, _namespaces);
-                if (external is not null) return external.ToVeyraType();
+                if (TryResolveExternalType(named.Name, named.Span, out var external))
+                {
+                    if (external is null) return ErrorType.Instance;
+                    return external.ToVeyraType();
+                }
                 Error("VEY3002", $"Unknown type '{named.Name}'.", named.Span);
                 return ErrorType.Instance;
             }

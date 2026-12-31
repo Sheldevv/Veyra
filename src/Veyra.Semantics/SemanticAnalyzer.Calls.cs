@@ -368,10 +368,16 @@ public sealed partial class SemanticAnalyzer
                 return ResolveMethodCall(call, ownerMethods, id.Name, id.Span, implicitSelf: true, isSuperCall: false, CurrentContext.OwnerType.Type);
         }
 
-        // Top-level, namespaced (current or imported), and native functions.
+        // Top-level, namespaced (current, used, or imported), and native functions.
         var functions = LookupFunctions(id.Name);
         if (functions.Count > 0)
         {
+            if (ReportAmbiguousFunctions(functions, id.Name, id.Span))
+            {
+                CheckArgsLoosely(call);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+                return ErrorType.Instance;
+            }
             var selected = SelectCandidate(BuildFunctionCandidates(functions), call.Arguments, id.Name, call.Span);
             if (selected is null)
             {
@@ -394,6 +400,9 @@ public sealed partial class SemanticAnalyzer
             _model.Symbols[id] = function;
             return resultType;
         }
+
+        // Namespaced standard library modules exposed with 'using std.<module>'.
+        if (TryCheckStdModuleFunctionCall(call, id, out var stdModuleResult)) return stdModuleResult;
 
         // Standard library functions.
         if (StdFunctions.TryGetValue(id.Name, out var stdDefinitions))
@@ -444,6 +453,9 @@ public sealed partial class SemanticAnalyzer
             return CheckConstruction(call, constructionTarget, call.Arguments);
         }
 
+        // Static methods exposed by a namespace imported with 'using'.
+        if (TryCheckUsingNamespaceFunctionCall(call, id, out var usingNamespaceResult)) return usingNamespaceResult;
+
         CheckArgsLoosely(call);
         if (StdFunctions.ContainsKey(id.Name))
             Error("VEY3094", $"Function '{id.Name}' is not available. Add 'import std' at the top of the file to use standard library functions.", id.Span);
@@ -451,6 +463,104 @@ public sealed partial class SemanticAnalyzer
             Error("VEY3095", $"Undefined function '{id.Name}'.", id.Span);
         _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
         return ErrorType.Instance;
+    }
+
+    private bool ReportAmbiguousFunctions(List<FunctionSymbol> functions, string name, SourceSpan span)
+    {
+        var accessible = functions.Where(f => IsAccessibleSilently(f, span)).ToList();
+        foreach (var group in accessible.GroupBy(f => string.Join(",", f.Parameters.Select(p => p.Type.DisplayName))))
+        {
+            var namespaces = group.Select(f => f.Namespace ?? "").Distinct(StringComparer.Ordinal).ToList();
+            if (namespaces.Count <= 1) continue;
+            var candidates = string.Join(" and ", namespaces.Select(ns => $"'{(ns.Length == 0 ? name : ns + "." + name)}'"));
+            Error("VEY3120", $"Function '{name}' is ambiguous between {candidates}. Use a namespace-qualified name.", span);
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryCheckStdModuleFunctionCall(CallExpression call, IdentifierExpression id, out VeyraType result)
+    {
+        result = ErrorType.Instance;
+        if (_usingStdModules.Count == 0) return false;
+        var matchesByModule = new List<(string Module, IReadOnlyList<ExternalMethodInfo> Methods)>();
+        foreach (var module in _usingStdModules)
+        {
+            var info = _metadata.FindType(StandardLibrary.MetadataTypeName(module), Array.Empty<string>());
+            if (info is null)
+            {
+                Error("VEY3123", $"Standard library module 'std.{module}' is unavailable because the Veyra.Runtime metadata could not be loaded.", id.Span);
+                CheckArgsLoosely(call);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+                return true;
+            }
+            var methods = _metadata.FindMethods(info, id.Name, staticOnly: true);
+            if (methods.Count > 0) matchesByModule.Add((module, methods));
+        }
+        if (matchesByModule.Count == 0) return false;
+        if (matchesByModule.Count > 1)
+        {
+            var candidates = string.Join(" and ", matchesByModule.Select(m => $"'std.{m.Module}.{id.Name}'"));
+            Error("VEY3120", $"Function '{id.Name}' is ambiguous between {candidates}. Use a qualified name.", id.Span);
+            CheckArgsLoosely(call);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+            return true;
+        }
+        var (moduleName, moduleMethods) = matchesByModule[0];
+        var selected = SelectCandidate(BuildExternalMethodCandidates(moduleMethods), call.Arguments, $"std.{moduleName}.{id.Name}", id.Span);
+        if (selected is null)
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+            return true;
+        }
+        var method = selected.Candidate.ExternalMethod!;
+        _model.Calls[call] = new ResolvedCall
+        {
+            Kind = CallKind.ExternalStatic,
+            MemberCsName = method.CSharpName,
+            DeclaringTypeCsName = method.DeclaringType.CSharpName,
+            ResultType = method.ReturnType,
+        };
+        result = method.ReturnType;
+        return true;
+    }
+
+    private bool TryCheckUsingNamespaceFunctionCall(CallExpression call, IdentifierExpression id, out VeyraType result)
+    {
+        result = ErrorType.Instance;
+        if (_usingDotNetNamespaces.Count == 0) return false;
+        var matches = new List<ExternalMethodInfo>();
+        foreach (var ns in _usingDotNetNamespaces)
+        {
+            foreach (var type in _metadata.FindTypesInNamespace(ns))
+                matches.AddRange(_metadata.FindMethods(type, id.Name, staticOnly: true));
+        }
+        if (matches.Count == 0) return false;
+        var owners = matches.GroupBy(m => m.DeclaringType.CSharpName).Select(g => g.First()).ToList();
+        if (owners.Count > 1)
+        {
+            var candidates = string.Join(" and ", owners.Select(m => $"'{m.DeclaringType.DisplayName}.{m.CSharpName}'"));
+            Error("VEY3120", $"Function '{id.Name}' is ambiguous between {candidates}. Use a qualified name.", id.Span);
+            CheckArgsLoosely(call);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+            return true;
+        }
+        var selected = SelectCandidate(BuildExternalMethodCandidates(matches), call.Arguments, id.Name, id.Span);
+        if (selected is null)
+        {
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+            return true;
+        }
+        var method = selected.Candidate.ExternalMethod!;
+        _model.Calls[call] = new ResolvedCall
+        {
+            Kind = CallKind.ExternalStatic,
+            MemberCsName = method.CSharpName,
+            DeclaringTypeCsName = method.DeclaringType.CSharpName,
+            ResultType = method.ReturnType,
+        };
+        result = method.ReturnType;
+        return true;
     }
 
     private VeyraType? TryResolveConstructionTarget(string name, SourceSpan span, out bool attempted)
@@ -462,10 +572,10 @@ public sealed partial class SemanticAnalyzer
             Error("VEY3107", $"Cannot construct a value of primitive type '{name}'. Use a literal instead.", span);
             return ErrorType.Instance;
         }
-        if (_types.TryGetValue(name, out var symbol))
+        if (TryResolveVeyraTypeSymbol(name, span, out var symbol))
         {
             attempted = true;
-            if (!CheckAccessible(symbol, span)) return ErrorType.Instance;
+            if (symbol is null) return ErrorType.Instance;
             if (symbol is EnumSymbol)
             {
                 Error("VEY3107", $"Cannot construct enum type '{name}'. Use an enum member such as '{name}.Member'.", span);
@@ -490,11 +600,20 @@ public sealed partial class SemanticAnalyzer
             attempted = true;
             return new ExternalType(alias.Clr, alias.Display, isValueType: false);
         }
-        var info = _metadata.FindType(name, _namespaces);
-        if (info is not null)
+        if (TryResolveExternalType(name, span, out var info))
         {
             attempted = true;
+            if (info is null) return ErrorType.Instance;
             return info.ToVeyraType();
+        }
+        if (name == "Assets" || name == "VeyraRuntime" || name == "Std")
+        {
+            var runtimeInfo = _metadata.FindType(name, new[] { "Veyra.Runtime" });
+            if (runtimeInfo is not null)
+            {
+                attempted = true;
+                return runtimeInfo.ToVeyraType();
+            }
         }
         return null;
     }
@@ -602,10 +721,9 @@ public sealed partial class SemanticAnalyzer
     {
         if (TryGetDottedName(call.Callee, out var qualifiedCallee))
         {
-            var qualifiedType = ResolveQualifiedTypeSymbol(qualifiedCallee);
-            if (qualifiedType is not null)
+            if (TryResolveVeyraTypeSymbol(qualifiedCallee, call.Span, out var qualifiedType))
             {
-                if (!CheckAccessible(qualifiedType, call.Span))
+                if (qualifiedType is null)
                 {
                     CheckArgsLoosely(call);
                     _model.Calls[call] = new ResolvedCall { Kind = CallKind.Constructor, ResultType = ErrorType.Instance };
@@ -614,14 +732,27 @@ public sealed partial class SemanticAnalyzer
                 return CheckConstruction(call, qualifiedType.Type, call.Arguments);
             }
             if (TryCheckNamespaceFunctionCall(call, qualifiedCallee) is { } namespaceResult) return namespaceResult;
-            // Nested .NET type construction such as Outer.Inner(5).
-            var externalQualifiedType = _metadata.FindType(qualifiedCallee, _namespaces);
-            if (externalQualifiedType is not null)
+            // Nested .NET type construction such as Outer.Inner(5), or a fully qualified type through an alias.
+            if (TryResolveExternalType(qualifiedCallee, call.Span, out var externalQualifiedType))
+            {
+                if (externalQualifiedType is null)
+                {
+                    CheckArgsLoosely(call);
+                    _model.Calls[call] = new ResolvedCall { Kind = CallKind.Constructor, ResultType = ErrorType.Instance };
+                    return ErrorType.Instance;
+                }
                 return CheckConstruction(call, externalQualifiedType.ToVeyraType(), call.Arguments);
+            }
         }
         var typeTarget = TryResolveTypeTarget(member.Target);
         if (typeTarget is not null)
         {
+            if (typeTarget.IsError)
+            {
+                CheckArgsLoosely(call);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.ExternalStatic, ResultType = ErrorType.Instance };
+                return ErrorType.Instance;
+            }
             if (typeTarget.External is { } info)
             {
                 if (info.IsEnum)
@@ -755,18 +886,50 @@ public sealed partial class SemanticAnalyzer
 
     private VeyraType? TryCheckNamespaceFunctionCall(CallExpression call, string fullName)
     {
-        var lastDot = fullName.LastIndexOf('.');
+        var expandedFullName = ExpandNamespaceAlias(fullName);
+        var lastDot = expandedFullName.LastIndexOf('.');
         if (lastDot <= 0) return null;
-        var ns = fullName[..lastDot];
-        var name = fullName[(lastDot + 1)..];
-        if (!_declaredNamespaces.Contains(ns)) return null;
+        var ns = expandedFullName[..lastDot];
+        var name = expandedFullName[(lastDot + 1)..];
+        var namespaceCandidates = new List<string>();
+        if (_declaredNamespaces.Contains(ns))
+        {
+            namespaceCandidates.Add(ns);
+        }
+        else
+        {
+            var prefixes = new List<string>();
+            var current = CurrentNamespaceForLookup;
+            if (current.Length > 0) prefixes.Add(current);
+            prefixes.AddRange(_usingVeyraNamespaces);
+            prefixes.AddRange(_importedNamespaces);
+            foreach (var prefix in prefixes.Distinct(StringComparer.Ordinal))
+            {
+                var candidateNamespace = prefix + "." + ns;
+                if (_declaredNamespaces.Contains(candidateNamespace) && !namespaceCandidates.Contains(candidateNamespace))
+                    namespaceCandidates.Add(candidateNamespace);
+            }
+        }
+        if (namespaceCandidates.Count == 0) return null;
+        var namespaceWithFunction = namespaceCandidates
+            .Where(candidateNamespace => _functionsByName.TryGetValue(name, out var candidateFunctions) && candidateFunctions.Any(f => f.Namespace == candidateNamespace))
+            .ToList();
+        if (namespaceWithFunction.Count > 1)
+        {
+            var names = string.Join(" and ", namespaceWithFunction.Select(n => $"'{n}.{name}'"));
+            Error("VEY3120", $"Function '{name}' is ambiguous between {names}. Use a fully qualified name.", call.Span);
+            CheckArgsLoosely(call);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
+            return ErrorType.Instance;
+        }
+        var resolvedNamespace = namespaceWithFunction.Count == 1 ? namespaceWithFunction[0] : namespaceCandidates[0];
         var candidates = _functionsByName.TryGetValue(name, out var list)
-            ? list.Where(f => f.Namespace == ns).ToList()
+            ? list.Where(f => f.Namespace == resolvedNamespace).ToList()
             : new List<FunctionSymbol>();
         if (candidates.Count == 0)
         {
             CheckArgsLoosely(call);
-            Error("VEY3084", $"Namespace '{ns}' has no function '{name}'.", call.Span);
+            Error("VEY3084", $"Namespace '{resolvedNamespace}' has no function '{name}'.", call.Span);
             _model.Calls[call] = new ResolvedCall { Kind = CallKind.UserFunction, ResultType = ErrorType.Instance };
             return ErrorType.Instance;
         }

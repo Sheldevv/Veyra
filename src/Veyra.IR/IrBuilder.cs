@@ -489,6 +489,17 @@ public sealed class IrBuilder
 
     private IrExpression LowerIdentifier(IdentifierExpression identifier)
     {
+        if (_model.IdentifierMembers.TryGetValue(identifier, out var externalMember) &&
+            externalMember.DeclaringTypeCsName is { Length: > 0 } declaringType &&
+            externalMember.CsMemberName is { Length: > 0 } memberName)
+        {
+            return new IrMemberAccess
+            {
+                StaticTypeName = declaringType,
+                MemberName = memberName,
+                Type = externalMember.Type,
+            };
+        }
         if (_model.Symbols.TryGetValue(identifier, out var symbol))
         {
             if (symbol is FieldSymbol { IsStatic: true, Owner: not null } staticField)

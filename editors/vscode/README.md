@@ -4,10 +4,10 @@ Language support for the [Veyra](../../README.md) programming language.
 
 ## Installation
 
-Download `veyra-language-1.0.0.vsix` from the Veyra GitHub release and install it:
+Download `veyra-language-1.1.0.vsix` from the Veyra GitHub release and install it:
 
 ```bash
-code --install-extension veyra-language-1.0.0.vsix
+code --install-extension veyra-language-1.1.0.vsix
 ```
 
 The release `.vsix` is self-contained. It bundles the Veyra language server for Windows x64,
@@ -73,12 +73,12 @@ reports details in the **Veyra** output channel.
 cd editors/vscode
 npm ci
 npm run compile
-npm run package        # produces veyra-language-1.0.0.vsix without bundled servers
-code --install-extension veyra-language-1.0.0.vsix
+npm run package        # produces veyra-language-1.1.0.vsix without bundled servers
+code --install-extension veyra-language-1.1.0.vsix
 ```
 
 To produce the release `.vsix` with bundled servers for all platforms, run
-`bash scripts/package-release.sh --version 1.0.0` from the repository root.
+`bash scripts/package-release.sh --version 1.1.0` from the repository root.
 
 ## Troubleshooting
 

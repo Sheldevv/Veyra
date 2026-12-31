@@ -7,16 +7,22 @@ Veyra uses semantic versions and tags releases as `v<major>.<minor>.<patch>`.
 Keep these in sync before a release:
 
 - `src/Veyra.Cli/Program.cs` (`Version`)
-- `src/Veyra.LanguageServer/Program.cs` (`Veyra Language Server <version>`)
+- `src/Veyra.Cli/CompilationCache.cs` (`CompilerVersion`)
+- `src/Veyra.CodeGen/CSharpCompilerService.cs` (generated dependency metadata version)
+- `src/Veyra.Cli/Veyra.Cli.csproj`, `src/Veyra.Runtime/Veyra.Runtime.csproj`,
+  `src/Veyra.LanguageServer/Veyra.LanguageServer.csproj` (`Version`)
 - `editors/vscode/package.json` and `editors/vscode/package-lock.json`
+- `editors/zed/extension.toml`
 - `docs/releases/v<version>.md` (release notes)
 
-The release script checks that the CLI, language server and extension versions match.
+The language server (both `veyra lsp` and `Veyra.LanguageServer`) reads
+`Veyra.Cli.Program.Version`; the release script checks that the CLI, language server source,
+Zed extension, VS Code extension and release notes versions match.
 
 ## Local packaging
 
 ```bash
-bash scripts/package-release.sh --version 1.0.0 --output release/v1.0.0
+bash scripts/package-release.sh --version 1.1.0 --output release/v1.1.0
 ```
 
 The script produces:
@@ -38,9 +44,9 @@ workflow never overwrites an existing release.
 To publish a release:
 
 ```bash
-git tag -a v1.0.0 -m "Veyra 1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "Veyra 1.1.0"
+git push origin v1.1.0
 ```
 
 The workflow requires the default `GITHUB_TOKEN` with `contents: write` permission and a
-checked-in `docs/releases/v1.0.0.md`.
+checked-in `docs/releases/v1.1.0.md`.

@@ -18,6 +18,24 @@ Veyra source (.vey)
 
 Built with Veyra.
 
+## What's new in Veyra 1.1
+
+- **Standalone language server:** `veyra lsp [--stdio]` runs the existing LSP server over
+  stdin/stdout from any editor and project directory. Stdout carries protocol messages only;
+  logs and diagnostics are sent as LSP notifications (logs to stderr). See
+  [docs/LSP.md](docs/LSP.md).
+- **Zed support:** official extension source in [`editors/zed`](editors/zed) with a
+  Tree-sitter grammar, highlighting, outline, brackets, indentation, folding and automatic
+  `veyra lsp` startup. See [docs/ZED.md](docs/ZED.md).
+- **`using` directives:** bring Veyra namespaces, .NET namespaces and standard modules into
+  unqualified scope with aliases, visibility checks and ambiguity diagnostics. Existing
+  `import` and fully qualified access keep working. See [docs/USING.md](docs/USING.md).
+- **Standard library modules:** `std.io`, `std.text`, `std.collections`, `std.math`,
+  `std.time`, `std.json` and `std.env` with documented, tested APIs and catchable `Error`
+  handling. See [docs/STANDARD_LIBRARY.md](docs/STANDARD_LIBRARY.md).
+- **Migration:** no breaking project changes; rename identifiers named `using` because it is
+  now a reserved keyword. See [docs/MIGRATION_1.0_TO_1.1.md](docs/MIGRATION_1.0_TO_1.1.md).
+
 ## Installation
 
 ### Download a release
@@ -26,12 +44,12 @@ Download the archive for your platform from the GitHub Releases page:
 
 | Platform | CLI archive | Executable |
 | --- | --- | --- |
-| Windows x64 | `veyra-1.0.0-win-x64.zip` | `veyra.exe` |
-| Windows ARM64 | `veyra-1.0.0-win-arm64.zip` | `veyra.exe` |
-| Linux x64 | `veyra-1.0.0-linux-x64.tar.gz` | `veyra` |
-| Linux ARM64 | `veyra-1.0.0-linux-arm64.tar.gz` | `veyra` |
-| macOS Intel | `veyra-1.0.0-osx-x64.tar.gz` | `veyra` |
-| Apple Silicon | `veyra-1.0.0-osx-arm64.tar.gz` | `veyra` |
+| Windows x64 | `veyra-1.1.0-win-x64.zip` | `veyra.exe` |
+| Windows ARM64 | `veyra-1.1.0-win-arm64.zip` | `veyra.exe` |
+| Linux x64 | `veyra-1.1.0-linux-x64.tar.gz` | `veyra` |
+| Linux ARM64 | `veyra-1.1.0-linux-arm64.tar.gz` | `veyra` |
+| macOS Intel | `veyra-1.1.0-osx-x64.tar.gz` | `veyra` |
+| Apple Silicon | `veyra-1.1.0-osx-arm64.tar.gz` | `veyra` |
 
 Extract the archive and put `veyra` (`veyra.exe` on Windows) and the included `Veyra.Runtime.dll`
 sidecar in the same folder on `PATH`. Release CLI builds are self-contained, so they do not need
@@ -45,7 +63,7 @@ sha256sum -c SHA256SUMS.txt
 ```
 
 ```powershell
-Get-FileHash .\veyra-1.0.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\veyra-1.1.0-win-x64.zip -Algorithm SHA256
 ```
 
 ### VS Code extension
@@ -53,7 +71,7 @@ Get-FileHash .\veyra-1.0.0-win-x64.zip -Algorithm SHA256
 Install the release extension:
 
 ```bash
-code --install-extension veyra-language-1.0.0.vsix
+code --install-extension veyra-language-1.1.0.vsix
 ```
 
 The `.vsix` includes bundled, self-contained language servers for all six supported platforms.
@@ -247,7 +265,9 @@ Collections map to distinct runtime types (never one `List<object>`):
 - `print(...)` is a builtin. Standard functions (`sqrt`, `pow`, `abs`, `floor`, `ceil`, `round`,
   `min`, `max`, `parseInt`, `parseFloat`, `toString`, `readLine`, `readFile`, `writeFile`,
   `appendFile`, `fileExists`, `directoryExists`, `deleteFile`, `random`, `now`, `sleep`, `exit`,
-  `panic`, `assert`) require `import std`.
+  `panic`, `assert`) require `import std`. Veyra 1.1 adds opt-in modules `std.io`,
+  `std.text`, `std.collections`, `std.math`, `std.time`, `std.json` and `std.env`; see
+  [docs/STANDARD_LIBRARY.md](docs/STANDARD_LIBRARY.md).
 - `if` / `else if` / `else` (parentheses optional), `while`, `loop` (with `break`/`continue`),
   `for (item in iterable)`, `switch` with `case` patterns and `default`, `match` expressions.
   `match` arms must be exhaustive. Literal, enum, external/native constant, wildcard and binding
@@ -273,6 +293,10 @@ Collections map to distinct runtime types (never one `List<object>`):
   the declaring source file (`VEY3006`); `public` exposes declarations to importers.
 - `namespace A.B { ... }` blocks flatten declarations into a full name; namespaces can span
   files, are imported with `import A.B`, and can be referenced with qualified names.
+- `using A.B` brings accessible functions and types from a Veyra or .NET namespace into
+  unqualified scope. `using A.B as Alias` and `using Alias = A.B` create alias-only names;
+  `using std.math` exposes standard module functions and constants. Ambiguous names report
+  `VEY3120` instead of resolving silently. See [docs/USING.md](docs/USING.md).
 - Classes and structs support `static` fields, `static const` fields and `static fn` methods,
   accessed through the type name (`MathUtils.PI`, `MathUtils.square(5)`). Instance members
   cannot be used as static members and vice versa (`VEY3082`).
@@ -607,7 +631,7 @@ workflow in `.github/workflows/release.yml`. See [docs/RELEASING.md](docs/RELEAS
 Install the release `.vsix`:
 
 ```bash
-code --install-extension veyra-language-1.0.0.vsix
+code --install-extension veyra-language-1.1.0.vsix
 ```
 
 Then run `veyra setup vscode` in a project. It writes `.vscode/settings.json` (file
@@ -632,6 +656,31 @@ Settings:
 See [editors/vscode/README.md](editors/vscode/README.md) for extension commands and packaging
 details. `veyra setup zed` writes Zed file types and tasks.
 
+## Standalone language server
+
+`veyra lsp [--stdio]` starts the language server without an editor extension. It uses the same
+implementation as the VS Code bundled servers and the `Veyra.LanguageServer` compatibility
+executable. It communicates with LSP JSON-RPC over stdin/stdout, writes protocol messages only
+to stdout and logs to stderr, resolves `veyra.toml`, workspaces and package references, and
+handles `initialize`, `shutdown`, `exit`, cancellation and document synchronization.
+
+```bash
+veyra lsp --stdio
+veyra lsp --version             # Veyra Language Server 1.1.0
+```
+
+See [docs/LSP.md](docs/LSP.md) for capabilities, protocol errors and editor configuration.
+
+## Zed integration
+
+The official extension source is in [editors/zed](editors/zed) and follows Zed's extension
+conventions: `extension.toml`, Rust glue using `zed_extension_api`, a Tree-sitter grammar and
+`languages/veyra` configuration/highlight/outline/indent/bracket/fold queries. It launches
+`veyra lsp` from `PATH` (or `lsp.veyra-lsp.binary.path` in Zed settings).
+
+See [docs/ZED.md](docs/ZED.md) and [editors/zed/README.md](editors/zed/README.md) for
+installation, grammar pin/registry notes and the validation limits.
+
 ## CLI reference
 
 ```text
@@ -643,6 +692,7 @@ veyra add <Pkg[@ver]>                 veyra remove <Pkg>
 veyra restore                         veyra update [Pkg]
 veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]
 veyra setup vscode | zed
+veyra lsp [--stdio]                    veyra lsp --version | --help
 veyra profile list|install|create|use
 veyra dotnet install [version] | path [dir] | bin --file <p>|--folder <d> | remove [version] | list | info | use <version> | detect
 ```
@@ -720,10 +770,12 @@ src/Veyra.IR          Canonical typed IR + lowering
 src/Veyra.CodeGen     Structured C# writer, type/naming mapping, Roslyn compilation + executable writer
 src/Veyra.Runtime     Collections, dynamic helpers, standard library, Assets runtime API
 src/Veyra.Cli         CLI, compiler pipeline, asset/package management, SDK build/publish, cache, formatter
-src/Veyra.LanguageServer  LSP server (JSON-RPC over stdio)
+src/Veyra.Cli/LanguageServer  Shared LSP server (stdio JSON-RPC), used by 'veyra lsp'
+src/Veyra.LanguageServer  Compatibility executable around the shared LSP server
 editors/vscode        VS Code extension (grammar, snippets, language client, commands)
+editors/zed           Zed extension (Rust glue, Tree-sitter grammar, language config/queries)
 scripts               Release packaging script
-docs                  Releasing guide and release notes
+docs                  Guides for using, std library, LSP, Zed, migration, releasing and release notes
 tests/                xUnit tests: Lexer, Parser, Semantics, CodeGen, LanguageServer, Integration
 ```
 
@@ -737,8 +789,8 @@ roles, variable templates and a block style; all frontends produce the same AST.
 - **Veyra.Lexer.Tests** — tokens, literals, escapes, comments, operators, layout indentation,
   diagnostics, source locations.
 - **Veyra.Parser.Tests** — variables, functions, classes/inheritance/overrides, structs,
-  enums, control flow, match, collections, imports, try/catch/throw, lambdas, Python and Lua
-  profile syntax, error diagnostics.
+  enums, control flow, match, collections, imports, `using` directives/aliases/std imports,
+  try/catch/throw, lambdas, Python and Lua profile syntax, error diagnostics.
 - **Veyra.Semantics.Tests** — inference, type mismatches, undeclared names, const mutability,
   overloads, return inference, inheritance/override checks, structs, enums, collections,
   fixed arrays, match exhaustiveness, dynamic members, std imports, lambdas, native headers,
@@ -746,7 +798,9 @@ roles, variable templates and a block style; all frontends produce the same AST.
 - **Veyra.CodeGen.Tests** — generated structure, `Main` renaming, collection mappings, deferred
   globals, match IIFEs, lambdas/`foreach`, exceptions, structs, dynamic helpers, P/Invoke,
   interpolation, library output, Roslyn compilation.
-- **Veyra.LanguageServer.Tests** — in-process LSP features and real stdio JSON-RPC tests.
+- **Veyra.LanguageServer.Tests** — in-process LSP features, real stdio JSON-RPC tests, the
+  standalone `veyra lsp` command, protocol errors, document sync, `using` diagnostics and
+  `using`/std completion.
 - **Veyra.Integration.Tests** — compiles and executes real programs and checks exact stdout:
   language features, standard library, .NET interop, native C libraries (when `gcc` is
   available), profiles, CLI commands, packages, cache behavior, external C# interop and
@@ -754,10 +808,12 @@ roles, variable templates and a block style; all frontends produce the same AST.
   asset directory preservation, incremental asset changes, debug/release assets, embedded
   single-file asset access, multi-runtime single-file publishing, failure summaries,
   platform-specific package native assets, single-file native library loading, CLI validation,
-  paths with spaces, and release packaging metadata.
+  paths with spaces, and release packaging metadata. Veyra 1.1 tests cover `using` name
+  resolution, ambiguity/visibility/aliases, .NET interop with `using`, every standard library
+  module, error handling and 1.0 compatibility.
 
 Release artifacts are further verified in this repository by running
-`bash scripts/package-release.sh --version 1.0.0` and checking the generated archives, VSIX
+`bash scripts/package-release.sh --version 1.1.0` and checking the generated archives, VSIX
 contents and `SHA256SUMS.txt`.
 
 ## Known limitations and design decisions
@@ -790,6 +846,15 @@ contents and `SHA256SUMS.txt`.
 - The Raylib-cs sample compiles to a runnable executable with its native library, but its
   graphical loop is not run in this headless environment (no display or X11 libraries).
 - Release `.vsix` packaging and language-server stdio integration are tested directly; the
-  extension was not activated inside a running VS Code desktop window in this environment.
+  VS Code extension was not activated inside a running VS Code desktop window in this
+  environment.
+- Zed: the extension manifest, configuration, Tree-sitter grammar (generated and compiled
+  natively with `tree-sitter`) and queries were validated; the Rust/WASM extension was not
+  compiled and the extension was not installed or run inside Zed because Rust and Zed are not
+  available in this environment. `extension.toml` uses `rev = "main"` for the grammar until a
+  full commit SHA is pinned before registry submission.
+- `using` aliases are alias-only and do not also import unqualified members; legacy `import`
+  keeps Veyra 1.0 unqualified type lookup for compatibility. Ambiguous `using` symbols report
+  `VEY3120` rather than choosing silently.
 - GitHub release creation needs a tag push and `contents: write` permission for the workflow
   token. The workflow never overwrites an existing release.

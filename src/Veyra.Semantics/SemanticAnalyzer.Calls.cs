@@ -52,6 +52,7 @@ public sealed partial class SemanticAnalyzer
         ConversionKind.NullToReference => 2,
         ConversionKind.Reference => 3,
         ConversionKind.FromDynamic => 4,
+        ConversionKind.ExternalToBool or ConversionKind.BoolToExternal or ConversionKind.BooleanTrueOperator => 4,
         ConversionKind.ToDynamic => 5,
         ConversionKind.ToBool => 6,
         _ => 7,
@@ -613,6 +614,10 @@ public sealed partial class SemanticAnalyzer
                 return CheckConstruction(call, qualifiedType.Type, call.Arguments);
             }
             if (TryCheckNamespaceFunctionCall(call, qualifiedCallee) is { } namespaceResult) return namespaceResult;
+            // Nested .NET type construction such as Outer.Inner(5).
+            var externalQualifiedType = _metadata.FindType(qualifiedCallee, _namespaces);
+            if (externalQualifiedType is not null)
+                return CheckConstruction(call, externalQualifiedType.ToVeyraType(), call.Arguments);
         }
         var typeTarget = TryResolveTypeTarget(member.Target);
         if (typeTarget is not null)

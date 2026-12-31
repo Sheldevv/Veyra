@@ -12,6 +12,8 @@ public sealed class PackageLockEntry
     public string Sha256 { get; set; } = "";
     /// <summary>Assembly paths relative to the project directory.</summary>
     public List<string> Assemblies { get; set; } = new();
+    /// <summary>Native runtime asset paths relative to the project directory (for example <c>runtimes/linux-x64/native/libraylib.so</c>).</summary>
+    public List<string> NativeAssets { get; set; } = new();
 }
 
 public sealed class PackageLock
@@ -82,6 +84,14 @@ public static class PackageManager
                         break;
                     }
                 }
+                foreach (var asset in entry.NativeAssets)
+                {
+                    if (!File.Exists(Path.Combine(projectDirectory, asset.Replace('/', Path.DirectorySeparatorChar))))
+                    {
+                        needsRestore = true;
+                        break;
+                    }
+                }
                 if (needsRestore) break;
             }
         }
@@ -101,7 +111,8 @@ public static class PackageManager
             {
                 if (!update && previous is not null && previous.Packages.TryGetValue(name, out var previousEntry) && previousEntry.Assemblies.Count > 0 &&
                     (requested == "*" || requested == previousEntry.Version) &&
-                    previousEntry.Assemblies.All(a => File.Exists(Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar)))))
+                    previousEntry.Assemblies.All(a => File.Exists(Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar)))) &&
+                    previousEntry.NativeAssets.All(a => File.Exists(Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar)))))
                 {
                     result.Packages[name] = previousEntry;
                     continue;
@@ -242,6 +253,7 @@ public static class PackageManager
                 if (Directory.Exists(targetDirectory)) Directory.Delete(targetDirectory, recursive: true);
                 CopyDirectory(looseDirectory, targetDirectory);
                 entry.Assemblies = CollectDllsRelative(projectDirectory, targetDirectory);
+                entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, targetDirectory);
                 return entry.Assemblies.Count > 0;
             }
             var nupkgPath = Path.Combine(source, id + "." + version + ".nupkg");
@@ -293,6 +305,7 @@ public static class PackageManager
         var dlls = SelectLibAssemblies(targetDirectory);
         entry.Sha256 = Convert.ToHexString(SHA256.HashData(packageBytes)).ToLowerInvariant();
         entry.Assemblies = dlls.Select(d => Path.GetRelativePath(projectDirectory, d).Replace('\\', '/')).ToList();
+        entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, targetDirectory);
         return entry.Assemblies.Count > 0;
     }
 
@@ -336,9 +349,55 @@ public static class PackageManager
     private static List<string> CollectDllsRelative(string projectDirectory, string directory)
     {
         if (!Directory.Exists(directory)) return new List<string>();
+        var runtimeRoot = Path.Combine(directory, "runtimes") + Path.DirectorySeparatorChar;
         return Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories)
+            .Where(f => !f.StartsWith(runtimeRoot, StringComparison.Ordinal))
             .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/'))
             .ToList();
+    }
+
+    /// <summary>Collects native runtime assets stored under <c>runtimes/&lt;rid&gt;/native/</c>.</summary>
+    private static List<string> CollectNativeAssetsRelative(string projectDirectory, string packageDirectory)
+    {
+        var runtimes = Path.Combine(packageDirectory, "runtimes");
+        if (!Directory.Exists(runtimes)) return new List<string>();
+        return Directory.EnumerateFiles(runtimes, "*", SearchOption.AllDirectories)
+            .Where(f =>
+            {
+                var parts = Path.GetRelativePath(runtimes, f).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return parts.Length >= 3 && parts[1].Equals("native", StringComparison.OrdinalIgnoreCase);
+            })
+            .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/'))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Returns package native assets that match the target runtime identifier (host runtime when null).
+    /// For example Raylib-cs supplies <c>runtimes/linux-x64/native/libraylib.so</c>.
+    /// </summary>
+    public static List<string> CollectNativeAssets(string projectDirectory, string? runtimeIdentifier = null)
+    {
+        var result = new List<string>();
+        var lockFile = LoadLock(projectDirectory);
+        if (lockFile is null) return result;
+        var rid = string.IsNullOrWhiteSpace(runtimeIdentifier) ? SdkBuild.CurrentHostRuntime() : runtimeIdentifier!;
+        foreach (var package in lockFile.Packages)
+        {
+            var packageDirectory = Path.Combine(projectDirectory, PackagesDirectoryName, package.Key.ToLowerInvariant(), package.Value.Version);
+            var candidates = package.Value.NativeAssets.Count > 0
+                ? package.Value.NativeAssets.Select(a => Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar))).ToList()
+                : CollectNativeAssetsRelative(projectDirectory, packageDirectory).Select(a => Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar))).ToList();
+            foreach (var candidate in candidates)
+            {
+                if (!File.Exists(candidate)) continue;
+                var parts = Path.GetRelativePath(packageDirectory, candidate).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (parts.Length < 4 || !parts[0].Equals("runtimes", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!parts[1].Equals(rid, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!parts[2].Equals("native", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!result.Contains(candidate, StringComparer.Ordinal)) result.Add(candidate);
+            }
+        }
+        return result;
     }
 
     private static List<string> CollectAssemblies(string projectDirectory, PackageLock lockFile, DiagnosticBag diagnostics)

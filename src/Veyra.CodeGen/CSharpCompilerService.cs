@@ -12,6 +12,8 @@ public sealed class CodeGenOptions
     public string RuntimeAssemblyPath { get; set; } = "";
     /// <summary>Extra .NET assembly references (restored packages).</summary>
     public IReadOnlyList<string> ReferencePaths { get; init; } = Array.Empty<string>();
+    /// <summary>Native runtime assets from restored packages to copy next to the application.</summary>
+    public IReadOnlyList<string> NativeAssetPaths { get; init; } = Array.Empty<string>();
     public bool EmitExecutable { get; set; } = true;
     public OptimizationLevel Optimization { get; set; } = OptimizationLevel.Release;
 }
@@ -130,6 +132,12 @@ public sealed class CSharpCompilerService
             File.Copy(full, Path.Combine(outputDirectory, name), overwrite: true);
             var simple = Path.GetFileNameWithoutExtension(name);
             if (!extraNames.Contains(simple)) extraNames.Add(simple);
+        }
+
+        foreach (var asset in options.NativeAssetPaths)
+        {
+            if (string.IsNullOrWhiteSpace(asset) || !File.Exists(asset)) continue;
+            File.Copy(asset, Path.Combine(outputDirectory, Path.GetFileName(asset)), overwrite: true);
         }
 
         var runtimeConfig = "{\n" +

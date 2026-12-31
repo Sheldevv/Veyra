@@ -162,6 +162,11 @@ public sealed partial class SemanticAnalyzer
             case UnaryOperator.Not:
                 if (operandType == PrimitiveType.Bool) return PrimitiveType.Bool;
                 if (operandType.Kind == TypeKind.Dynamic) return PrimitiveType.Bool;
+                if (TryGetBooleanLikeConversion(operandType, out var boolConversion))
+                {
+                    _model.Conversions[unary.Operand] = boolConversion;
+                    return PrimitiveType.Bool;
+                }
                 Error("VEY3079", $"Operator '!' cannot be applied to a value of type '{operandType.DisplayName}'.", unary.Span);
                 return ErrorType.Instance;
             case UnaryOperator.Negate:
@@ -282,13 +287,17 @@ public sealed partial class SemanticAnalyzer
             var rt = CheckExpression(binary.Right, null);
             if (lt is ErrorType || rt is ErrorType) return ErrorType.Instance;
             var opText = op == BinaryOperator.And ? "&&" : "||";
-            var leftOk = lt == PrimitiveType.Bool || lt.Kind == TypeKind.Dynamic;
-            var rightOk = rt == PrimitiveType.Bool || rt.Kind == TypeKind.Dynamic;
+            var leftOk = lt == PrimitiveType.Bool || lt.Kind == TypeKind.Dynamic || TryGetBooleanLikeConversion(lt, out _);
+            var rightOk = rt == PrimitiveType.Bool || rt.Kind == TypeKind.Dynamic || TryGetBooleanLikeConversion(rt, out _);
             if (!leftOk || !rightOk)
             {
                 Error("VEY3080", $"Operator '{opText}' requires 'bool' operands, not '{lt.DisplayName}' and '{rt.DisplayName}'.", binary.OperatorSpan);
                 return ErrorType.Instance;
             }
+            if (lt != PrimitiveType.Bool && lt.Kind != TypeKind.Dynamic && TryGetBooleanLikeConversion(lt, out var leftBool))
+                _model.Conversions[binary.Left] = leftBool;
+            if (rt != PrimitiveType.Bool && rt.Kind != TypeKind.Dynamic && TryGetBooleanLikeConversion(rt, out var rightBool))
+                _model.Conversions[binary.Right] = rightBool;
             _model.Binaries[binary] = new ResolvedBinary
             {
                 Kind = lt.Kind == TypeKind.Dynamic || rt.Kind == TypeKind.Dynamic ? BinaryKind.Dynamic : BinaryKind.Logical,
@@ -488,8 +497,15 @@ public sealed partial class SemanticAnalyzer
             _model.Binaries[binary] = new ResolvedBinary { Kind = kind, ResultType = PrimitiveType.Bool, NegateResult = negate };
             return PrimitiveType.Bool;
         }
-        if (TryImplicitConversion(leftType, rightType) is not null || TryImplicitConversion(rightType, leftType) is not null)
+        var leftToRight = TryImplicitConversion(leftType, rightType);
+        var rightToLeft = TryImplicitConversion(rightType, leftType);
+        if (leftToRight is not null || rightToLeft is not null)
         {
+            // Compare boolean-like external values in Veyra's canonical bool type.
+            if (leftType != PrimitiveType.Bool && leftToRight is { Kind: ConversionKind.ExternalToBool or ConversionKind.BooleanTrueOperator })
+                _model.Conversions[binary.Left] = leftToRight.Value;
+            else if (rightType != PrimitiveType.Bool && rightToLeft is { Kind: ConversionKind.ExternalToBool or ConversionKind.BooleanTrueOperator })
+                _model.Conversions[binary.Right] = rightToLeft.Value;
             _model.Binaries[binary] = new ResolvedBinary { Kind = BinaryKind.Equality, ResultType = PrimitiveType.Bool, NegateResult = negate };
             return PrimitiveType.Bool;
         }

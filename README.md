@@ -241,6 +241,51 @@ The formatter preserves multiline string lines verbatim.
   warning (`VEY3042`), and native struct construction belongs to a later milestone (see Known
   limitations).
 
+#### External .NET APIs
+
+Imported .NET namespaces and restored NuGet packages expose their public API directly:
+
+- Call static and instance methods, including overloads (resolved by argument types with
+  numeric widening, literal conversions and supported boolean conversions).
+- Read and write public instance fields/properties and writable static fields/properties;
+  read enum members and constants.
+- Construct structs and classes with their public constructors and pass values to external
+  methods. Mutable structs can be updated through fields/properties (`player.Y -= speed * dt`).
+- Access nested types with dot syntax (`Outer.Inner(5)`).
+- `System.Boolean` maps to Veyra `bool`. External types that define an implicit conversion to
+  `bool` (for example Raylib-cs `CBool`) or `operator true` are boolean-like: they work in
+  `if`/`while` conditions, with `!`, `&&`, `||`, equality against `bool`, and when passed to
+  functions expecting `bool`. `bool` values pass to parameters whose external type has an
+  implicit conversion from `bool`. Generated C# uses explicit conversions such as
+  `((bool)(expr))`; `operator true` uses a conditional expression. Other numbers, strings,
+  objects and structs without such operators are never treated as booleans (`VEY3004`,
+  `VEY3079`, `VEY3080`).
+
+Raylib-cs 8.1.0 example (the original `Color.Lavender` is not part of that API):
+
+```veyra
+import Raylib_cs
+import System.Numerics
+
+player = Vector2(640, 360)
+while (!Raylib.WindowShouldClose()) {
+    dt = Raylib.GetFrameTime()
+    if (Raylib.IsKeyDown(KeyboardKey.D)) {
+        player.X += 300.0 * dt
+    }
+    Raylib.BeginDrawing()
+    Raylib.ClearBackground(Color.DarkBlue)
+    Raylib.DrawCircleV(player, 20, Color.Violet)
+    Raylib.EndDrawing()
+}
+```
+
+In Raylib-cs 8.1.0 `Color` has static fields `DarkBlue`, `White`, `Violet`, `Purple`,
+`SkyBlue` and others, but no `Lavender` (Veyra reports `VEY3084`). Use `Color.Violet` or
+construct a color with the public `Color(230, 230, 250)` constructor. This sample was compiled
+to C# and to a runnable executable with Raylib-cs 8.1.0; the window loop was not executed in
+the test environment because it has no X11/graphical display.
+
 ## Language profiles
 
 Three built-in profiles share the same AST, semantics, IR, and code generator; only the parser
@@ -345,9 +390,11 @@ veyra dotnet install [version] | path [dir] | bin --file <p>|--folder <d> | remo
 Dependencies are restored from sources in `[packages]` (local directories or the NuGet v3
 flat-container API, default `https://api.nuget.org/v3-flatcontainer/`), extracted under
 `packages/<id>/<version>/`, pinned in `veyra.lock.json` (resolved version, SHA-256 for
-downloaded `.nupkg` files, assembly paths), and referenced during compilation. Locked entries
-are reused on `restore`/`run` unless missing or unless `update` is requested. Restored
-assemblies are copied next to built executables.
+downloaded `.nupkg` files, assembly paths and native asset paths), and referenced during
+compilation. Locked entries are reused on `restore`/`run` unless missing or unless `update` is
+requested. Restored assemblies are copied next to built executables. Native assets under
+`runtimes/<rid>/native/` (for example `libraylib.so` or `raylib.dll`) are copied for the host
+runtime on `build`/`run` and for the selected `--runtime` on `publish`.
 
 ### Publishing
 
@@ -424,7 +471,7 @@ roles, variable templates and a block style; all frontends produce the same AST.
 - **Veyra.LanguageServer.Tests** (14) — in-process LSP features and real stdio JSON-RPC tests
   (initialize, diagnostics with versions, incremental edits, completion, hover, definition,
   references, rename, signature help, document symbols, formatting, semantic tokens).
-- **Veyra.Integration.Tests** (27) — compiles and executes real programs and checks exact stdout:
+- **Veyra.Integration.Tests** (35) — compiles and executes real programs and checks exact stdout:
   hello world, variables/functions, control flow, classes/inheritance/super, structs/enums/match,
   collections, lambdas/closures, exceptions/custom types, standard library, .NET interop with
   file I/O and caught .NET exceptions, native C shared library calls (when `gcc` is available),
@@ -434,7 +481,12 @@ roles, variable templates and a block style; all frontends produce the same AST.
   version selection for packages, and diagnostics with source locations. Milestone tests also
   cover local imports/visibility/module diagnostics, static members, namespaces, dynamic
   operators, struct field defaults, Debug/Release apphost builds, cache reuse/invalidation and
-  corruption recovery, and cross-platform/framework-dependent/single-file publishing.
+  corruption recovery, and cross-platform/framework-dependent/single-file publishing. External
+  interop tests compile a C# fixture assembly and verify behavior end to end: bool-returning
+  methods, implicit-bool/`operator true` values in conditions and operators, rejection of
+  non-boolean external types, static fields/properties, enum members, struct construction and
+  mutation, overloaded methods, nested types, generated C# with explicit conversions, package
+  native asset copying, and a real Raylib-cs 8.1.0 sample build (when the package is available).
 
 ## Known limitations and design decisions
 
@@ -463,6 +515,15 @@ roles, variable templates and a block style; all frontends produce the same AST.
 - Generated C# comes from a structured code writer, not `SyntaxFactory` node construction.
 - The cache stores generated C# and diagnostics keyed by full-input content hashes; it does
   not persist lexer/parser objects or semantic models between processes.
+- External .NET interop skips generic methods, `params` arrays, and methods with `ref`/`out`/`in`
+  parameters, pointer parameters or function pointers. Generic external type arguments,
+  external delegates/events and native AOT/trimming of arbitrary external libraries are not
+  supported. Struct mutation through fields/properties requires a variable receiver (C# value
+  semantics; a temporary copy cannot be mutated).
+- The Raylib-cs 8.1.0 sample compiles to a runnable executable and includes the package native
+  library, but its graphical loop was not run here because the environment has no display or
+  X11 libraries. Raylib-cs 8.1.0 has no `Color.Lavender` member; use `Color.Violet` or the
+  `Color(int, int, int)` constructor.
 - The VS Code extension was compiled and packaged as a VSIX, and its language server was
   tested over stdio; it was not activated inside a running VS Code window in this environment.
 - `veyra dotnet install` needs network access to download the official install script; offline

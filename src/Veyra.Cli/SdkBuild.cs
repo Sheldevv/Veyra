@@ -59,7 +59,7 @@ public static class SdkBuild
     public static string ManagedAssemblyPath(string outputDirectory, string assemblyName) =>
         Path.Combine(outputDirectory, assemblyName + ".dll");
 
-    private static string BuildProjectXml(PipelineResult result, VeyraManifest manifest, SdkBuildOptions options)
+    private static string BuildProjectXml(PipelineResult result, VeyraManifest manifest, SdkBuildOptions options, IReadOnlyList<string> nativeAssets)
     {
         var references = new StringBuilder();
         var runtimeAssembly = CompilerPipeline.RuntimeAssemblyPath;
@@ -69,6 +69,12 @@ public static class SdkBuild
             if (!File.Exists(reference)) continue;
             var name = Path.GetFileNameWithoutExtension(reference);
             references.AppendLine($"    <Reference Include=\"{SecurityElement.Escape(name)}\"><HintPath>{SecurityElement.Escape(reference)}</HintPath><Private>true</Private></Reference>");
+        }
+        foreach (var asset in nativeAssets)
+        {
+            if (!File.Exists(asset)) continue;
+            var fileName = Path.GetFileName(asset);
+            references.AppendLine($"    <None Include=\"{SecurityElement.Escape(asset)}\" Link=\"{SecurityElement.Escape(fileName)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
         }
         var debugSymbols = options.Configuration.Equals("Debug", StringComparison.OrdinalIgnoreCase);
         var properties = new StringBuilder();
@@ -123,8 +129,12 @@ public static class SdkBuild
         var stagedOutput = Path.Combine(options.StagingDirectory, "out");
         if (Directory.Exists(stagedOutput)) Directory.Delete(stagedOutput, recursive: true);
         File.WriteAllText(Path.Combine(options.StagingDirectory, "Program.cs"), result.GeneratedSource ?? "");
+        var runtimeIdentifier = options.RuntimeIdentifier ?? CurrentHostRuntime();
+        var nativeAssets = !string.IsNullOrEmpty(result.ProjectDirectory)
+            ? PackageManager.CollectNativeAssets(result.ProjectDirectory!, runtimeIdentifier)
+            : result.NativeAssetPaths;
         var projectFile = Path.Combine(options.StagingDirectory, result.AssemblyName + ".csproj");
-        File.WriteAllText(projectFile, BuildProjectXml(result, manifest, options));
+        File.WriteAllText(projectFile, BuildProjectXml(result, manifest, options, nativeAssets));
 
         var host = DotNetManager.ResolveDotNetHost(Path.GetDirectoryName(options.StagingDirectory));
         var startInfo = new ProcessStartInfo(host)

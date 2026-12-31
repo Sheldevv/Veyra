@@ -1562,6 +1562,13 @@ public sealed partial class SemanticAnalyzer
             return IsNullableTarget(to) ? new Conversion(ConversionKind.NullToReference, to) : null;
         if (to.Kind == TypeKind.Dynamic) return new Conversion(ConversionKind.ToDynamic, to);
         if (from.Kind == TypeKind.Dynamic) return new Conversion(ConversionKind.FromDynamic, to);
+        if (to == PrimitiveType.Bool && TryGetBooleanLikeConversion(from, out var toBool)) return toBool;
+        if (from == PrimitiveType.Bool && to is ExternalType boolTarget)
+        {
+            var boolTargetInfo = _metadata.FindTypeByCSharpName(boolTarget);
+            if (boolTargetInfo is not null && _metadata.HasImplicitConversionFromBool(boolTargetInfo))
+                return new Conversion(ConversionKind.BoolToExternal, to);
+        }
         if (from.IsNumeric && to.IsNumeric)
             return IsImplicitNumericWidening(from, to) ? new Conversion(ConversionKind.Numeric, to) : null;
         if (from is ClassType fromClass && to is ClassType toClass)
@@ -1613,6 +1620,29 @@ public sealed partial class SemanticAnalyzer
             return Conversion.None;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Recognises external boolean-like types: values that have an implicit conversion to bool or define
+    /// <c>operator true</c>. Arbitrary numbers, strings and objects are not considered boolean-like.
+    /// </summary>
+    private bool TryGetBooleanLikeConversion(VeyraType type, out Conversion conversion)
+    {
+        conversion = Conversion.None;
+        if (type is not ExternalType external) return false;
+        var info = _metadata.FindTypeByCSharpName(external);
+        if (info is null) return false;
+        if (_metadata.HasImplicitConversionToBool(info))
+        {
+            conversion = new Conversion(ConversionKind.ExternalToBool, PrimitiveType.Bool);
+            return true;
+        }
+        if (_metadata.HasBooleanTrueOperator(info))
+        {
+            conversion = new Conversion(ConversionKind.BooleanTrueOperator, PrimitiveType.Bool);
+            return true;
+        }
+        return false;
     }
 
     private Conversion? ClassifyExpressionConversion(Expression expression, VeyraType from, VeyraType to)
@@ -1756,6 +1786,11 @@ public sealed partial class SemanticAnalyzer
         if (type == PrimitiveType.Dynamic)
         {
             _model.Conversions[expression] = new Conversion(ConversionKind.ToBool, PrimitiveType.Bool);
+            return true;
+        }
+        if (TryGetBooleanLikeConversion(type, out var booleanConversion))
+        {
+            _model.Conversions[expression] = booleanConversion;
             return true;
         }
         Error("VEY3004", $"Condition of '{construct}' must be of type 'bool', not '{type.DisplayName}'.", expression.Span);

@@ -50,6 +50,8 @@ public sealed class PipelineResult
     public int ChangedFiles { get; set; }
     /// <summary>Files whose content matches the previous cached compilation.</summary>
     public int ReusedFiles { get; set; }
+    /// <summary>Native runtime assets from restored packages that match the target runtime.</summary>
+    public List<string> NativeAssetPaths { get; } = new();
 }
 
 /// <summary>Runs the full Veyra compiler pipeline: parse → semantics → IR → C# → Roslyn.</summary>
@@ -165,6 +167,10 @@ public static class CompilerPipeline
             references.AddRange(PackageManager.RestoreIfNeeded(projectDirectory, manifest, diagnostics));
         }
         if (diagnostics.HasErrors) return Fail(result);
+        if (manifest is not null && manifest.Dependencies.Count > 0 && !string.IsNullOrEmpty(projectDirectory))
+        {
+            result.NativeAssetPaths.AddRange(PackageManager.CollectNativeAssets(projectDirectory, SdkBuild.CurrentHostRuntime()));
+        }
 
         // Incremental compilation cache. Project builds are keyed by the content hash of every input.
         var runtimePath = options.RuntimeAssemblyPath ?? RuntimeAssemblyPath;
@@ -218,6 +224,7 @@ public static class CompilerPipeline
                             AssemblyName = cacheAssemblyName,
                             RuntimeAssemblyPath = File.Exists(runtimePath) ? runtimePath : "",
                             ReferencePaths = references,
+                            NativeAssetPaths = result.NativeAssetPaths,
                             EmitExecutable = !manifest!.IsLibrary,
                             Optimization = manifest.IsRelease == true ? OptimizationLevel.Release : OptimizationLevel.Debug,
                         };
@@ -388,6 +395,7 @@ public static class CompilerPipeline
             AssemblyName = assemblyName,
             RuntimeAssemblyPath = File.Exists(runtimePath) ? runtimePath : "",
             ReferencePaths = references,
+            NativeAssetPaths = result.NativeAssetPaths,
             EmitExecutable = module.EmitEntryPoint,
             Optimization = manifest?.IsRelease == true ? OptimizationLevel.Release : OptimizationLevel.Debug,
         };

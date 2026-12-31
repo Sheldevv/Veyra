@@ -33,6 +33,12 @@ public enum ConversionKind
     FromDynamic,
     NullToReference,
     ToBool,
+    /// <summary>External type with an implicit conversion to <c>bool</c> (for example Raylib-cs <c>CBool</c>).</summary>
+    ExternalToBool,
+    /// <summary><c>bool</c> converted through an implicit conversion operator on an external type.</summary>
+    BoolToExternal,
+    /// <summary>External type converted to <c>bool</c> through its <c>operator true</c>.</summary>
+    BooleanTrueOperator,
 }
 
 /// <summary>An implicit conversion applied to an expression by generated code.</summary>

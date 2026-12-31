@@ -1094,6 +1094,13 @@ public sealed class CSharpCodeGenerator
                 return $"(({target})null)";
             case ConversionKind.ToBool:
                 return $"global::Veyra.Runtime.VeyraRuntime.ToBool({operand})";
+            case ConversionKind.ExternalToBool:
+                return $"((bool)({operand}))";
+            case ConversionKind.BoolToExternal:
+                return $"(({target})({operand}))";
+            case ConversionKind.BooleanTrueOperator:
+                // C# does not permit calling operator true directly; a conditional expression invokes it legally.
+                return $"(({operand}) ? true : false)";
             case ConversionKind.FromDynamic:
                 switch (targetType.Kind)
                 {

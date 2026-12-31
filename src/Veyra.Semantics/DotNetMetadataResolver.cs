@@ -174,12 +174,70 @@ public sealed class DotNetMetadataResolver
         }
         else
         {
-            var symbol = _compilation.GetTypeByMetadataName(name);
+            INamedTypeSymbol? symbol = null;
+            foreach (var ns in importedNamespaces)
+            {
+                symbol = FindTypeSymbol(ns + "." + name);
+                if (symbol is not null) break;
+            }
+            symbol ??= FindTypeSymbol(name);
             if (symbol is not null) info = GetInfo(symbol);
         }
 
         _typeCache[key] = info;
         return info;
+    }
+
+    /// <summary>Finds a type by metadata name, including nested types written with dots such as <c>System.Environment.SpecialFolder</c>.</summary>
+    private INamedTypeSymbol? FindTypeSymbol(string name)
+    {
+        var direct = _compilation.GetTypeByMetadataName(name);
+        if (direct is not null) return direct;
+        if (name.Contains('+')) return null;
+        // Nested .NET types use '+' in metadata names: try every dotted suffix as nested types.
+        var candidate = name;
+        while (true)
+        {
+            var dot = candidate.LastIndexOf('.');
+            if (dot <= 0) break;
+            candidate = candidate[..dot] + "+" + candidate[(dot + 1)..];
+            var symbol = _compilation.GetTypeByMetadataName(candidate);
+            if (symbol is not null) return symbol;
+        }
+        return null;
+    }
+
+    /// <summary>True when the external type has an implicit conversion operator to <c>bool</c>.</summary>
+    public bool HasImplicitConversionToBool(ExternalTypeInfo info)
+    {
+        var boolean = _compilation.GetSpecialType(SpecialType.System_Boolean);
+        var conversion = _compilation.ClassifyConversion(info.Symbol, boolean);
+        return conversion.IsImplicit && !conversion.IsIdentity;
+    }
+
+    /// <summary>True when <c>bool</c> has an implicit conversion operator to the external type.</summary>
+    public bool HasImplicitConversionFromBool(ExternalTypeInfo info)
+    {
+        var boolean = _compilation.GetSpecialType(SpecialType.System_Boolean);
+        var conversion = _compilation.ClassifyConversion(boolean, info.Symbol);
+        return conversion.IsImplicit && !conversion.IsIdentity;
+    }
+
+    /// <summary>True when the external type defines a public static <c>op_True</c> returning <c>bool</c>.</summary>
+    public bool HasBooleanTrueOperator(ExternalTypeInfo info)
+    {
+        for (var current = info.Symbol; current is not null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers("op_True"))
+            {
+                if (member is not IMethodSymbol method) continue;
+                if (!method.IsStatic || method.DeclaredAccessibility != Accessibility.Public) continue;
+                if (method.Parameters.Length != 1) continue;
+                if (method.ReturnType.SpecialType != SpecialType.System_Boolean) continue;
+                return true;
+            }
+        }
+        return false;
     }
 
     public ExternalTypeInfo? FindTypeByCSharpName(ExternalType type)
@@ -192,7 +250,7 @@ public sealed class DotNetMetadataResolver
         if (!csharp.StartsWith("global::", StringComparison.Ordinal)) return null;
         var metadataName = csharp["global::".Length..];
         if (metadataName.Contains('<')) return null;
-        var symbol = _compilation.GetTypeByMetadataName(metadataName);
+        var symbol = FindTypeSymbol(metadataName);
         return symbol is null ? null : GetInfo(symbol);
     }
 

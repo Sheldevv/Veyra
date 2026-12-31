@@ -1,0 +1,22 @@
+id = "veyra"
+name = "Veyra"
+version = "1.1.0"
+schema_version = 1
+authors = ["Sheldevv"]
+description = "Veyra language support for Zed: .vey files, Tree-sitter highlighting, outline, indentation, brackets, and the Veyra language server."
+repository = "https://github.com/Sheldevv/Veyra"
+
+[grammars.veyra]
+repository = "https://github.com/Sheldevv/Veyra"
+# `main` works for a local dev install after the commit that adds tree-sitter-veyra is pushed.
+# Before submitting to the Zed extension registry, replace this with the full commit SHA that
+# contains editors/zed/tree-sitter-veyra (see README.md).
+rev = "main"
+path = "editors/zed/tree-sitter-veyra"
+
+[language_servers.veyra-lsp]
+name = "Veyra Language Server"
+languages = ["Veyra"]
+
+[language_servers.veyra-lsp.language_ids]
+"Veyra" = "veyra"

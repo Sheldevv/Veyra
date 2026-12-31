@@ -1,0 +1,21 @@
+{
+  "grammars": [
+    {
+      "name": "veyra",
+      "camelcase": "Veyra",
+      "scope": "source.veyra",
+      "file-types": [
+        "vey"
+      ],
+      "injection-regex": "veyra"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the Veyra programming language",
+    "links": {
+      "repository": "https://github.com/Sheldevv/Veyra"
+    }
+  }
+}

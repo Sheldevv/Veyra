@@ -1,0 +1,165 @@
+==================
+Imports, using, and declarations
+==================
+
+import std
+import std.io
+import System.IO
+using System.IO
+using System.Numerics as Numerics
+
+fn greet(name: string) -> string = "Hello, " + name
+
+class Player(name: string) {
+    health = 100
+    fn damage(amount: int) {
+        self.health -= amount
+    }
+}
+
+struct Vector2 {
+    x: float
+    y: float
+}
+
+enum Status: byte {
+    Pending = 0,
+    Running = 1
+}
+
+namespace Game.Core {
+    fn clamp(value: int, low: int, high: int) -> int {
+        return value
+    }
+}
+
+---
+
+(source_file
+  (import_directive
+    (dotted_name
+      (identifier)))
+  (import_directive
+    (dotted_name
+      (identifier)
+      (identifier)))
+  (import_directive
+    (dotted_name
+      (identifier)
+      (identifier)))
+  (using_directive
+    (dotted_name
+      (identifier)
+      (identifier)))
+  (using_directive
+    (dotted_name
+      (identifier)
+      (identifier))
+    (identifier))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type))
+    (expression
+      (additive_expression
+        (expression
+          (primary_expression
+            (literal
+              (string_literal))))
+        (expression
+          (primary_expression
+            (identifier))))))
+  (class_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (class_body
+      (field_declaration
+        (identifier)
+        (expression
+          (primary_expression
+            (literal
+              (integer_literal)))))
+      (method_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (primitive_type))))
+        (block
+          (statement
+            (expression_statement
+              (expression
+                (assignment_expression
+                  (member_expression
+                    (expression
+                      (primary_expression
+                        (self_expression)))
+                    (identifier))
+                  (expression
+                    (primary_expression
+                      (identifier)))))))))))
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type)))
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type)))))
+  (enum_declaration
+    (identifier)
+    (type
+      (primitive_type))
+    (enum_body
+      (enum_member
+        (identifier)
+        (expression
+          (primary_expression
+            (literal
+              (integer_literal)))))
+      (enum_member
+        (identifier)
+        (expression
+          (primary_expression
+            (literal
+              (integer_literal)))))))
+  (namespace_declaration
+    (dotted_name
+      (identifier)
+      (identifier))
+    (function_declaration
+      (identifier)
+      (parameter_list
+        (parameter
+          (identifier)
+          (type
+            (primitive_type)))
+        (parameter
+          (identifier)
+          (type
+            (primitive_type)))
+        (parameter
+          (identifier)
+          (type
+            (primitive_type))))
+      (type
+        (primitive_type))
+      (block
+        (statement
+          (return_statement
+            (expression
+              (primary_expression
+                (identifier)))))))))

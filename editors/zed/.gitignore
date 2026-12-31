@@ -1,0 +1,3 @@
+# Zed clones and compiles the grammar into this directory when installing the extension.
+grammars/
+target/

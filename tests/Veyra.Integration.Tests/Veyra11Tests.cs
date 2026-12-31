@@ -351,4 +351,51 @@ public class Veyra11Tests
         Assert.True(result.Success, string.Join("\n", result.Diagnostics.Items.Select(d => d.Format())));
         Assert.Equal("4\n43\n9", result.Output);
     }
+
+    [Fact]
+    public void ImportedDotNetStructAndClassConstructorsWorkAcrossImportedNamespaces()
+    {
+        var source = """
+            import System
+            import System.IO
+            import System.Numerics
+            import System.Text
+
+            fn main() {
+                player = Vector2(640, 360)
+                print(player.X, player.Y)
+                stamp = DateTime(2024, 5, 6)
+                print(stamp.Year, stamp.Month, stamp.Day)
+                stream = MemoryStream()
+                print(stream.Length)
+                builder = StringBuilder("Veyra")
+                print(builder.Length)
+            }
+
+            main()
+            """;
+        var result = CompileTemp(source);
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics.Items.Select(d => d.Format())));
+        Assert.Equal("640 360\n2024 5 6\n0\n5", result.Output);
+    }
+
+    [Fact]
+    public void FullyQualifiedDotNetConstructorsWorkWithoutImports()
+    {
+        var source = """
+            fn main() {
+                vector = System.Numerics.Vector2(1, 2)
+                print(vector.X, vector.Y)
+                builder = System.Text.StringBuilder("hi")
+                print(builder.Length)
+                stream = System.IO.MemoryStream()
+                print(stream.Length)
+            }
+
+            main()
+            """;
+        var result = CompileTemp(source);
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics.Items.Select(d => d.Format())));
+        Assert.Equal("1 2\n2\n0", result.Output);
+    }
 }

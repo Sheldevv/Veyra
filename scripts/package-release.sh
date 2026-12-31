@@ -77,8 +77,11 @@ echo "==> Building the runtime assembly shipped beside the CLI and language serv
 RUNTIME_DLL="$TMP/runtime/Veyra.Runtime.dll"
 
 # Single-file .NET apps bundle managed assemblies inside the executable. The Veyra CLI and
-# language server need Veyra.Runtime.dll as a metadata/reference file on disk so they can
-# compile user projects, so it ships as a small sidecar next to the executable.
+# language server compile user projects with Roslyn, which needs the .NET framework
+# assemblies (the trusted platform assemblies) and Veyra.Runtime.dll as files on disk.
+# IncludeAllContentForSelfExtract makes the host extract them so metadata and reference
+# resolution work; otherwise the CLI cannot find imported .NET types such as
+# System.Numerics.Vector2. Veyra.Runtime.dll also ships as a sidecar next to the executable.
 echo "==> Building self-contained single-file CLI archives"
 for rid in "${RIDS[@]}"; do
   stage="$TMP/cli-$rid"
@@ -87,6 +90,7 @@ for rid in "${RIDS[@]}"; do
     -c Release -r "$rid" --self-contained true \
     -p:PublishSingleFile=true \
     -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:IncludeAllContentForSelfExtract=true \
     -p:DebugType=none -p:DebugSymbols=false \
     -o "$stage" --nologo -v quiet
   cp "$RUNTIME_DLL" "$stage/Veyra.Runtime.dll"
@@ -107,6 +111,7 @@ for rid in "${RIDS[@]}"; do
     -c Release -r "$rid" --self-contained true \
     -p:PublishSingleFile=true \
     -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:IncludeAllContentForSelfExtract=true \
     -p:DebugType=none -p:DebugSymbols=false \
     -o "$stage" --nologo -v quiet
   mkdir -p "$SERVER_DIR/$rid"

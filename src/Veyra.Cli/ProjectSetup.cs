@@ -84,6 +84,7 @@ public static class ProjectSetup
             Entry = "src/main.vey",
             Profile = profile.Name,
             Sources = new List<string> { "src" },
+            AssetDirectories = new List<string> { "assets" },
         };
         File.WriteAllText(Path.Combine(directory, VeyraManifest.FileName), manifest.ToToml());
         var sourceDirectory = Path.Combine(directory, "src");
@@ -91,12 +92,16 @@ public static class ProjectSetup
         var mainPath = Path.Combine(sourceDirectory, "main.vey");
         if (!File.Exists(mainPath) || overwrite)
             File.WriteAllText(mainPath, HelloWorldSource(profile.BlockStyle));
+        var assetsDirectory = Path.Combine(directory, "assets");
+        Directory.CreateDirectory(assetsDirectory);
+        var keepPath = Path.Combine(assetsDirectory, ".gitkeep");
+        if (!File.Exists(keepPath)) File.WriteAllText(keepPath, "");
         var gitIgnore = Path.Combine(directory, ".gitignore");
         if (!File.Exists(gitIgnore))
             File.WriteAllText(gitIgnore, GitIgnore);
         output.WriteLine($"Created Veyra project '{name}' in {directory}");
         output.WriteLine($"  Profile: {profile.Name}");
-        output.WriteLine("  Files: veyra.toml, src/main.vey, .gitignore");
+        output.WriteLine("  Files: veyra.toml, src/main.vey, assets/, .gitignore");
         output.WriteLine("Next: veyra run");
         return 0;
     }
@@ -145,6 +150,8 @@ public static class ProjectSetup
                 output.WriteLine($"Configured VS Code support in {vscode}");
                 output.WriteLine("  settings.json: .vey and .langdef file associations");
                 output.WriteLine("  tasks.json: build, run, check and format tasks");
+                output.WriteLine("  extensions.json: recommends the Veyra Language extension (veyra.veyra-language)");
+                output.WriteLine("Install the extension from the release .vsix: code --install-extension <path-to-vsix>");
                 return 0;
             }
             case "zed":

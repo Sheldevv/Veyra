@@ -2,7 +2,7 @@
   "name": "veyra-language",
   "displayName": "Veyra Language",
   "description": "Language support for the Veyra programming language: syntax highlighting, snippets, live diagnostics, completion, hover, navigation, rename, signature help, formatting and semantic tokens.",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "publisher": "veyra",
   "engines": {
     "vscode": "^1.85.0"
@@ -109,7 +109,7 @@
     ]
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --outfile=out/extension.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --allow-missing-repository",
     "vscode:prepublish": "npm run compile"
@@ -121,6 +121,7 @@
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.2",
     "typescript": "^5.6.3"
   },
   "repository": {

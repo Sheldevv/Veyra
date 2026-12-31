@@ -9,7 +9,7 @@ namespace Veyra.Cli;
 
 public static class Program
 {
-    private const string Version = "1.0.0";
+    public const string Version = "1.0.0";
 
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
@@ -86,6 +86,7 @@ public static class Program
         public List<string> Positional { get; } = new();
         public Dictionary<string, string?> Options { get; } = new(StringComparer.Ordinal);
         public List<string> Forward { get; } = new();
+        public List<string> Errors { get; } = new();
 
         public bool Has(string name) => Options.ContainsKey(name);
         public string? Get(string name) => Options.TryGetValue(name, out var value) ? value : null;
@@ -115,6 +116,7 @@ public static class Program
                     if (i + 1 >= args.Length)
                     {
                         result.Options[arg] = null;
+                        result.Errors.Add($"Option '{arg}' requires a value.");
                     }
                     else
                     {
@@ -134,6 +136,24 @@ public static class Program
 
     private static string? ProjectOption(ParsedArgs parsed) => parsed.Get("--project");
 
+    private static int? ValidateArgs(ParsedArgs parsed, TextWriter error, string command, params string[] allowedOptions)
+    {
+        if (parsed.Errors.Count > 0)
+        {
+            foreach (var message in parsed.Errors)
+                error.WriteLine($"error VEY5002: {message}");
+            error.WriteLine($"Run 'veyra help {command}' to see the correct usage.");
+            return 2;
+        }
+        foreach (var option in parsed.Options.Keys)
+        {
+            if (allowedOptions.Contains(option, StringComparer.Ordinal)) continue;
+            error.WriteLine($"error VEY5003: Unknown option '{option}' for '{command}'. Run 'veyra help {command}' to see valid options.");
+            return 2;
+        }
+        return null;
+    }
+
     private static void PrintDiagnostics(DiagnosticBag diagnostics, TextWriter error)
     {
         foreach (var diagnostic in diagnostics.Items)
@@ -145,6 +165,7 @@ public static class Program
     private static int CommandNew(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "new", "--profile") is { } usage) return usage;
         if (parsed.Positional.Count == 0)
         {
             error.WriteLine("error VEY5110: Missing project name. Usage: veyra new <name> [--profile <profile>]");
@@ -156,6 +177,7 @@ public static class Program
     private static int CommandInit(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "init", "--profile") is { } usage) return usage;
         return ProjectSetup.InitProject(parsed.Get("--profile"), output, error);
     }
 
@@ -176,6 +198,7 @@ public static class Program
     private static int CommandRun(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "run", "--project", "--profile", "--verbose") is { } usage) return usage;
         var file = FirstFile(parsed);
         var projectOption = ProjectOption(parsed);
         string? outputDirectory = null;
@@ -227,6 +250,7 @@ public static class Program
     private static int CommandBuild(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "build", "--release", "--verbose", "--project", "--profile", "-o", "--output") is { } usage) return usage;
         var file = FirstFile(parsed);
         var verbose = parsed.Has("--verbose");
         var release = parsed.Has("--release");
@@ -281,6 +305,7 @@ public static class Program
         if (verbose) PrintCompileSummary(result, output);
         var hostPath = SdkBuild.HostExecutablePath(finalOutput, result.AssemblyName);
         output.WriteLine($"Built {result.AssemblyName} ({configuration}) -> {hostPath}");
+        if (result.Assets.Count > 0) output.WriteLine($"Included {result.Assets.Count} asset file(s).");
         return 0;
     }
 
@@ -305,6 +330,7 @@ public static class Program
     private static int CommandCheck(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "check", "--project", "--profile", "--verbose") is { } usage) return usage;
         var file = FirstFile(parsed);
         var result = CompileWithDiagnostics(new PipelineOptions
         {
@@ -322,6 +348,7 @@ public static class Program
     private static int CommandClean(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "clean", "--project") is { } usage) return usage;
         var root = parsed.Get("--project") is { } explicitDir ? Path.GetFullPath(explicitDir) : CompilerPipeline.FindProjectRoot(Directory.GetCurrentDirectory());
         if (root is null)
         {
@@ -345,6 +372,7 @@ public static class Program
     private static int CommandTranspile(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "transpile", "--project", "--profile", "-o", "--output") is { } usage) return usage;
         var file = FirstFile(parsed);
         var result = CompileWithDiagnostics(new PipelineOptions
         {
@@ -382,6 +410,7 @@ public static class Program
     private static int CommandFormat(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "format", "--check") is { } usage) return usage;
         var check = parsed.Has("--check");
         var files = new List<string>();
         foreach (var path in parsed.Positional)
@@ -513,6 +542,7 @@ public static class Program
     private static int CommandAdd(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "add", "--project") is { } usage) return usage;
         if (parsed.Positional.Count == 0)
         {
             error.WriteLine("error VEY5410: Missing package name. Usage: veyra add <Package>[@<version>]");
@@ -555,6 +585,7 @@ public static class Program
     private static int CommandRemove(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "remove", "--project") is { } usage) return usage;
         if (parsed.Positional.Count == 0)
         {
             error.WriteLine("error VEY5420: Missing package name. Usage: veyra remove <Package>");
@@ -585,6 +616,7 @@ public static class Program
     private static int CommandRestore(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "restore", "--project") is { } usage) return usage;
         if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
         (var directory, var manifest) = project;
         if (manifest.Dependencies.Count == 0)
@@ -604,6 +636,7 @@ public static class Program
     private static int CommandUpdate(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "update", "--project") is { } usage) return usage;
         if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
         (var directory, var manifest) = project;
         if (manifest.Dependencies.Count == 0)
@@ -645,6 +678,7 @@ public static class Program
     private static int CommandPublish(string[] args, TextWriter output, TextWriter error)
     {
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "publish", "--project", "--runtime", "--self-contained", "--framework-dependent", "--single-file", "--aot", "--verbose", "-o", "--output") is { } usage) return usage;
         if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
         (var directory, var manifest) = project;
         if (manifest.IsLibrary)
@@ -653,34 +687,53 @@ public static class Program
             return 1;
         }
         var requestedRuntime = parsed.Get("--runtime");
-        if (requestedRuntime is not null && !SdkBuild.IsSupportedRuntime(requestedRuntime))
+        if (parsed.Has("--runtime") && string.IsNullOrWhiteSpace(requestedRuntime))
         {
-            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{requestedRuntime}'. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}.");
+            error.WriteLine("error VEY5442: Option '--runtime' requires a runtime identifier or 'all'.");
+            return 2;
+        }
+        if (requestedRuntime is not null && !PublishService.IsAll(requestedRuntime) && !SdkBuild.IsSupportedRuntime(requestedRuntime))
+        {
+            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{requestedRuntime}'. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, or 'all'.");
             return 1;
         }
         var verbose = parsed.Has("--verbose");
         var singleFile = parsed.Has("--single-file");
         var aot = parsed.Has("--aot");
-        var runtime = requestedRuntime ?? manifest.PublishRuntime;
-        if (runtime is not null) runtime = runtime.ToLowerInvariant();
-        var explicitSelfContained = parsed.Has("--self-contained") || parsed.Has("--self-contained=true");
-        var explicitFrameworkDependent = parsed.Has("--framework-dependent") || parsed.Has("--self-contained=false");
+        var configuredRuntime = requestedRuntime ?? manifest.PublishRuntime;
+        if (!string.IsNullOrWhiteSpace(configuredRuntime)) configuredRuntime = configuredRuntime!.Trim().ToLowerInvariant();
+        var allRuntimes = PublishService.IsAll(configuredRuntime);
+        if (configuredRuntime is not null && !allRuntimes && !SdkBuild.IsSupportedRuntime(configuredRuntime))
+        {
+            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{configuredRuntime}' from [publish] runtime. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, or 'all'.");
+            return 1;
+        }
+        var selfContainedValue = parsed.Get("--self-contained");
+        var explicitSelfContained = parsed.Has("--self-contained") &&
+            (selfContainedValue is null || selfContainedValue.Equals("true", StringComparison.OrdinalIgnoreCase));
+        var explicitFrameworkDependent = parsed.Has("--framework-dependent") ||
+            (parsed.Has("--self-contained") && string.Equals(selfContainedValue, "false", StringComparison.OrdinalIgnoreCase));
+        if (parsed.Has("--self-contained") && selfContainedValue is not null &&
+            !selfContainedValue.Equals("true", StringComparison.OrdinalIgnoreCase) && !selfContainedValue.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            error.WriteLine("error VEY5443: --self-contained expects 'true' or 'false'.");
+            return 2;
+        }
         if (explicitSelfContained && explicitFrameworkDependent)
         {
             error.WriteLine("error VEY5443: --self-contained and --framework-dependent cannot be combined.");
             return 1;
         }
+        var runtime = configuredRuntime;
         if (runtime is null && (singleFile || aot))
             runtime = SdkBuild.CurrentHostRuntime();
         var selfContained = explicitSelfContained
             ? true
             : explicitFrameworkDependent
                 ? false
-                : runtime is not null || manifest.PublishSelfContained;
-        if (runtime is null && selfContained)
-        {
+                : runtime is not null || allRuntimes || manifest.PublishSelfContained;
+        if (runtime is null && !allRuntimes && selfContained)
             runtime = SdkBuild.CurrentHostRuntime();
-        }
         if (aot)
         {
             if (explicitFrameworkDependent)
@@ -699,31 +752,49 @@ public static class Program
         }, error);
         if (!result.Success) return 1;
         if (verbose) PrintCompileSummary(result, output);
+        if (result.Assets.Count > 0) output.WriteLine($"Including {result.Assets.Count} asset file(s).");
 
         var publishDirectory = parsed.Get("-o") ?? parsed.Get("--output");
+        var mode = (selfContained ? "self-contained" : "framework-dependent") + (singleFile ? ", single-file" : "") + (aot ? ", Native AOT" : "");
+
+        bool PublishOne(string? targetRuntime, string outputDirectory, bool announce)
+        {
+            var stagingDirectory = PublishService.StagingDirectory(directory, result.AssemblyName, targetRuntime, singleFile, aot);
+            if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
+            if (announce) output.WriteLine($"Publishing {result.AssemblyName}...");
+            var options = new SdkBuildOptions
+            {
+                Configuration = "Release",
+                OutputDirectory = outputDirectory,
+                StagingDirectory = stagingDirectory,
+                RuntimeIdentifier = targetRuntime,
+                SelfContained = selfContained,
+                SingleFile = singleFile,
+                Aot = aot,
+                Publish = true,
+                Optimize = true,
+            };
+            if (!SdkBuild.Execute(result, manifest, options, output, error, out _)) return false;
+            var hostPath = SdkBuild.HostExecutablePath(outputDirectory, result.AssemblyName, targetRuntime);
+            output.WriteLine($"Published {result.AssemblyName} ({targetRuntime ?? "portable"}, {mode}) -> {hostPath}");
+            return true;
+        }
+
+        if (allRuntimes)
+        {
+            var outputRoot = Path.GetFullPath(publishDirectory ?? Path.Combine(directory, "publish"));
+            output.WriteLine($"Publishing {result.AssemblyName} for {PublishService.AllRuntimes.Length} runtime(s)...");
+            return PublishService.RunBatch(PublishService.AllRuntimes, targetRuntime =>
+            {
+                var targetOutput = Path.Combine(outputRoot, targetRuntime);
+                var success = PublishOne(targetRuntime, targetOutput, announce: false);
+                return new PublishAttempt(targetRuntime, success, success ? SdkBuild.HostExecutablePath(targetOutput, result.AssemblyName, targetRuntime) : null);
+            }, output);
+        }
+
         var defaultOutput = runtime is null ? Path.Combine(directory, "publish") : Path.Combine(directory, "publish", runtime);
         var outputDirectory = Path.GetFullPath(publishDirectory ?? defaultOutput);
-        var variant = (singleFile ? "-single" : "") + (aot ? "-aot" : "");
-        var stagingDirectory = Path.Combine(directory, "obj", "publish", result.AssemblyName, "Release", (runtime ?? "portable") + variant);
-        if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
-
-        output.WriteLine($"Publishing {result.AssemblyName}...");
-        var options = new SdkBuildOptions
-        {
-            Configuration = "Release",
-            OutputDirectory = outputDirectory,
-            StagingDirectory = stagingDirectory,
-            RuntimeIdentifier = runtime,
-            SelfContained = selfContained,
-            SingleFile = singleFile,
-            Aot = aot,
-            Publish = true,
-            Optimize = true,
-        };
-        if (!SdkBuild.Execute(result, manifest, options, output, error, out _)) return 1;
-        var hostPath = SdkBuild.HostExecutablePath(outputDirectory, result.AssemblyName, runtime);
-        var mode = (selfContained ? "self-contained" : "framework-dependent") + (singleFile ? ", single-file" : "") + (aot ? ", Native AOT" : "");
-        output.WriteLine($"Published {result.AssemblyName} ({runtime ?? "portable"}, {mode}) -> {hostPath}");
+        if (!PublishOne(runtime, outputDirectory, announce: true)) return 1;
         return 0;
     }
 
@@ -737,6 +808,12 @@ public static class Program
             return 2;
         }
         var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "setup") is { } usage) return usage;
+        if (parsed.Positional.Count == 0)
+        {
+            error.WriteLine("error VEY5140: Missing editor. Usage: veyra setup vscode | veyra setup zed");
+            return 2;
+        }
         return ProjectSetup.SetupEditor(parsed.Positional[0], output, error);
     }
 
@@ -752,6 +829,7 @@ public static class Program
         var sub = args[0];
         var rest = args[1..];
         var parsed = ParseArgs(rest);
+        if (ValidateArgs(parsed, error, "profile", "--project", "--extends") is { } usage) return usage;
         switch (sub)
         {
             case "list":
@@ -888,6 +966,7 @@ public static class Program
         }
         var sub = args[0];
         var parsed = ParseArgs(args[1..]);
+        if (ValidateArgs(parsed, error, "dotnet", "--file", "--folder", "--project") is { } usage) return usage;
         switch (sub)
         {
             case "install":
@@ -923,14 +1002,14 @@ public static class Program
             "run" => "Usage: veyra run [file.vey] [--project <dir>] [--profile <profile>] [-- args...]\nBuilds and runs the project or a single file.",
             "build" => "Usage: veyra build [file.vey] [--release] [--project <dir>] [--profile <profile>]\nCompiles to build/<configuration>/<name>.dll.",
             "check" => "Usage: veyra check [file.vey] [--project <dir>] [--profile <profile>]\nRuns lexer, parser and semantic analysis without code generation.",
-            "clean" => "Usage: veyra clean\nRemoves build/ and obj/ outputs.",
+            "clean" => "Usage: veyra clean [--project <dir>]\nRemoves build/ and obj/ outputs.",
             "transpile" => "Usage: veyra transpile [file.vey] [-o <file.cs|dir>]\nPrints or writes the generated C# source.",
             "format" => "Usage: veyra format [files|dirs...] [--check]\nFormats Veyra source with the active language profile.",
             "add" => "Usage: veyra add <Package>[@<version>]\nAdds a package dependency and restores it.",
             "remove" => "Usage: veyra remove <Package>\nRemoves a package dependency.",
             "restore" => "Usage: veyra restore\nRestores all package dependencies from veyra.toml.",
             "update" => "Usage: veyra update [Package]\nUpdates one or all package dependencies to the newest matching version.",
-            "publish" => "Usage: veyra publish [--runtime <rid>] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]\nPublishes with dotnet publish into publish/<rid>/ by default.",
+            "publish" => "Usage: veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]\nPublishes with dotnet publish into publish/<rid>/ by default. --runtime all publishes win-x64, win-arm64, linux-x64, linux-arm64, osx-x64 and osx-arm64.",
             "setup" => "Usage: veyra setup vscode|zed\nWrites editor configuration for Veyra projects.",
             "profile" => "Usage: veyra profile list|install <name|path>|create <name> [--extends <base>]|use <name>",
             "dotnet" => "Usage: veyra dotnet install [version] | path [dir] | bin --file <path>|--folder <dir> | remove [version] | list | info | use <version> | detect",
@@ -954,7 +1033,8 @@ public static class Program
         output.WriteLine("  clean                        Remove build outputs");
         output.WriteLine("  transpile [-o <path>]        Print or write the generated C#");
         output.WriteLine("  format [--check]             Format source files");
-        output.WriteLine("  publish [--runtime <rid>]    Publish for win-x64, win-arm64, linux-x64, linux-arm64, osx-x64, osx-arm64");
+        output.WriteLine("  publish [--runtime <rid>|all] Publish for one runtime or all six supported runtimes");
+        output.WriteLine("  publish --single-file        Publish one executable with assets and native libraries bundled");
         output.WriteLine("  setup vscode|zed             Write editor configuration");
         output.WriteLine();
         output.WriteLine("Package commands:");

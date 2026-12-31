@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Builds every downloadable Veyra 1.x release artifact:
+#   - self-contained single-file CLI archives for all supported runtimes
+#   - a VS Code extension (.vsix) with bundled language servers for all runtimes
+#   - SHA-256 checksums
+# Requires: .NET SDK 10, Node.js/npm, zip, tar, sha256sum.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RIDS=(win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64)
+VERSION=""
+OUTPUT=""
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/package-release.sh [--version <version>] [--output <directory>]
+
+Options:
+  --version <version>  Release version (default: read from src/Veyra.Cli/Program.cs)
+  --output <directory> Output directory (default: release/v<version>)
+  -h, --help           Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) VERSION="${2:-}"; shift 2 ;;
+    --output) OUTPUT="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "error: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+CLI_VERSION="$(sed -n 's/.*public const string Version = "\([^"]*\)";.*/\1/p' "$ROOT/src/Veyra.Cli/Program.cs" | head -n 1)"
+if [[ -z "$CLI_VERSION" ]]; then
+  echo "error: cannot read the CLI version from src/Veyra.Cli/Program.cs" >&2
+  exit 1
+fi
+if [[ -z "$VERSION" ]]; then VERSION="$CLI_VERSION"; fi
+if [[ "$VERSION" != "$CLI_VERSION" ]]; then
+  echo "error: requested release version '$VERSION' does not match the CLI version '$CLI_VERSION'." >&2
+  exit 1
+fi
+
+EXT_VERSION="$(node -p "require('$ROOT/editors/vscode/package.json').version")"
+if [[ "$EXT_VERSION" != "$VERSION" ]]; then
+  echo "error: VS Code extension version '$EXT_VERSION' does not match the release version '$VERSION'." >&2
+  exit 1
+fi
+LSP_VERSION="$(sed -n 's/.*Veyra Language Server \([0-9][^"]*\).*/\1/p' "$ROOT/src/Veyra.LanguageServer/Program.cs" | head -n 1)"
+if [[ -n "$LSP_VERSION" && "$LSP_VERSION" != "$VERSION" ]]; then
+  echo "error: language server version '$LSP_VERSION' does not match the release version '$VERSION'." >&2
+  exit 1
+fi
+
+if [[ -z "$OUTPUT" ]]; then OUTPUT="$ROOT/release/v$VERSION"; fi
+mkdir -p "$OUTPUT"
+OUTPUT="$(cd "$OUTPUT" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+rm -f "$OUTPUT"/SHA256SUMS.txt
+
+DOTNET="${DOTNET:-dotnet}"
+if [[ -n "${DOTNET_ROOT:-}" && -x "$DOTNET_ROOT/dotnet" ]]; then DOTNET="$DOTNET_ROOT/dotnet"; fi
+
+echo "==> Packaging Veyra $VERSION into $OUTPUT"
+echo "==> Building the runtime assembly shipped beside the CLI and language server"
+"$DOTNET" build "$ROOT/src/Veyra.Runtime/Veyra.Runtime.csproj" -c Release -o "$TMP/runtime" --nologo -v quiet
+RUNTIME_DLL="$TMP/runtime/Veyra.Runtime.dll"
+
+# Single-file .NET apps bundle managed assemblies inside the executable. The Veyra CLI and
+# language server need Veyra.Runtime.dll as a metadata/reference file on disk so they can
+# compile user projects, so it ships as a small sidecar next to the executable.
+echo "==> Building self-contained single-file CLI archives"
+for rid in "${RIDS[@]}"; do
+  stage="$TMP/cli-$rid"
+  echo "    CLI $rid"
+  "$DOTNET" publish "$ROOT/src/Veyra.Cli/Veyra.Cli.csproj" \
+    -c Release -r "$rid" --self-contained true \
+    -p:PublishSingleFile=true \
+    -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:DebugType=none -p:DebugSymbols=false \
+    -o "$stage" --nologo -v quiet
+  cp "$RUNTIME_DLL" "$stage/Veyra.Runtime.dll"
+  if [[ "$rid" == win-* ]]; then
+    (cd "$stage" && zip -q "$OUTPUT/veyra-$VERSION-$rid.zip" veyra.exe Veyra.Runtime.dll)
+  else
+    (cd "$stage" && tar -czf "$OUTPUT/veyra-$VERSION-$rid.tar.gz" veyra Veyra.Runtime.dll)
+  fi
+done
+
+echo "==> Building bundled language servers for the VS Code extension"
+SERVER_DIR="$ROOT/editors/vscode/server"
+rm -rf "$SERVER_DIR"
+for rid in "${RIDS[@]}"; do
+  stage="$TMP/lsp-$rid"
+  echo "    LSP $rid"
+  "$DOTNET" publish "$ROOT/src/Veyra.LanguageServer/Veyra.LanguageServer.csproj" \
+    -c Release -r "$rid" --self-contained true \
+    -p:PublishSingleFile=true \
+    -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:DebugType=none -p:DebugSymbols=false \
+    -o "$stage" --nologo -v quiet
+  mkdir -p "$SERVER_DIR/$rid"
+  cp "$RUNTIME_DLL" "$SERVER_DIR/$rid/Veyra.Runtime.dll"
+  if [[ "$rid" == win-* ]]; then
+    cp "$stage/Veyra.LanguageServer.exe" "$SERVER_DIR/$rid/veyra-lsp.exe"
+  else
+    cp "$stage/Veyra.LanguageServer" "$SERVER_DIR/$rid/veyra-lsp"
+    chmod +x "$SERVER_DIR/$rid/veyra-lsp"
+  fi
+done
+
+echo "==> Building VS Code extension"
+cd "$ROOT/editors/vscode"
+if [[ ! -d node_modules ]]; then
+  npm ci --no-audit --no-fund
+fi
+npm run compile --silent
+npx vsce package --allow-missing-repository --out "$OUTPUT/veyra-language-$VERSION.vsix"
+
+echo "==> Writing checksums"
+cd "$OUTPUT"
+find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+echo "==> Done. Artifacts:"
+ls -1 "$OUTPUT"

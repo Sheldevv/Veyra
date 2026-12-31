@@ -16,40 +16,124 @@ Veyra source (.vey)
   → .NET executable
 ```
 
-## Requirements
+Built with Veyra.
 
-- .NET SDK 10.0 (the solution targets `net10.0`). Veyra can also install and manage a private SDK (`veyra dotnet`).
-- A C compiler (optional, for native C interop tests).
+## Installation
 
-## Build and test
+### Download a release
+
+Download the archive for your platform from the GitHub Releases page:
+
+| Platform | CLI archive | Executable |
+| --- | --- | --- |
+| Windows x64 | `veyra-1.0.0-win-x64.zip` | `veyra.exe` |
+| Windows ARM64 | `veyra-1.0.0-win-arm64.zip` | `veyra.exe` |
+| Linux x64 | `veyra-1.0.0-linux-x64.tar.gz` | `veyra` |
+| Linux ARM64 | `veyra-1.0.0-linux-arm64.tar.gz` | `veyra` |
+| macOS Intel | `veyra-1.0.0-osx-x64.tar.gz` | `veyra` |
+| Apple Silicon | `veyra-1.0.0-osx-arm64.tar.gz` | `veyra` |
+
+Extract the archive and put `veyra` (`veyra.exe` on Windows) and the included `Veyra.Runtime.dll`
+sidecar in the same folder on `PATH`. Release CLI builds are self-contained, so they do not need
+a separate .NET runtime installation. `Veyra.Runtime.dll` supplies the runtime metadata and
+reference used when compiling your applications.
+
+Verify downloads with `SHA256SUMS.txt` from the release page:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+```powershell
+Get-FileHash .\veyra-1.0.0-win-x64.zip -Algorithm SHA256
+```
+
+### VS Code extension
+
+Install the release extension:
+
+```bash
+code --install-extension veyra-language-1.0.0.vsix
+```
+
+The `.vsix` includes bundled, self-contained language servers for all six supported platforms.
+See [VS Code integration](#vs-code-integration).
+
+### Build from source
+
+Requirements:
+
+- .NET SDK 10.0 (the solution targets `net10.0`). Veyra can install and manage a private SDK
+  with `veyra dotnet install`.
+- Node.js/npm (only to build or package the VS Code extension).
+- A C compiler (optional, for native C interop tests and Native AOT publishing).
 
 ```bash
 dotnet build Veyra.sln
 dotnet test Veyra.sln
 ```
 
-The CLI assembly is named `veyra`. Build output also contains copies named `vyr` and `vey`
-for the CLI aliases (same apphost, same `veyra.dll`).
+The CLI assembly is named `veyra`. Build output also contains copies named `vyr` and `vey` for
+the CLI aliases (same apphost, same `veyra.dll`).
 
 ```bash
 dotnet run --project src/Veyra.Cli -- --version
 # or use the built apphost:
-src/Veyra.Cli/bin/Debug/net10.0/veyra new MyApp
-cd MyApp && ../veyra run
+src/Veyra.Cli/bin/Debug/net10.0/veyra new MyGame
+cd MyGame && ../veyra run
 ```
+
+### Building Veyra applications
+
+To compile, run or publish Veyra applications, Veyra needs a .NET SDK 10.0. It uses `DOTNET_ROOT`,
+`VEYRA_DOTNET`, a registered SDK from `veyra dotnet`, or `dotnet` on `PATH`. Run `veyra dotnet info`
+to check the selected SDK. If no SDK is installed:
+
+```bash
+veyra dotnet install
+```
+
+## Supported platforms
+
+- **CLI:** Windows x64, Windows ARM64, Linux x64, Linux ARM64, macOS x64 and macOS ARM64.
+  All six are built from the same source by `scripts/package-release.sh`. Each archive contains
+the self-contained `veyra` executable and its `Veyra.Runtime.dll` sidecar.
+- **Published applications:** `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64` and
+  `osx-arm64` through `veyra publish --runtime all`.
+- **Execution testing:** release automation and the test suite execute applications on the host
+  platform. Other runtime targets are cross-published and inspected. Run published binaries on
+  the target operating system to verify native execution.
 
 ## Quick start
 
 ```bash
-veyra new Hello --profile Default   # or Python / Lua / a custom profile
-cd Hello
+veyra new MyGame
+cd MyGame
 veyra run
-veyra build                         # build/debug/Hello.dll
-veyra transpile -o gen              # writes gen/Hello.cs
+veyra build                         # build/debug/MyGame
+veyra build --release               # build/release/MyGame
+veyra publish --runtime all --single-file
 veyra check
+veyra transpile -o gen
 veyra format --check
 veyra clean
 ```
+
+A new project contains:
+
+```text
+MyGame/
+├── src/
+│   └── main.vey
+├── assets/                 # project assets (empty except .gitkeep)
+├── veyra.toml
+└── .gitignore
+```
+
+`veyra new <name>` uses the Default profile. Choose another profile with `--profile Python` or
+`--profile Lua`, or run `veyra init` in an existing directory.
+
+## Language basics
 
 Default Veyra syntax:
 
@@ -121,19 +205,14 @@ try {
 }
 ```
 
-## Language reference
-
-### Variables
+### Variables and types
 
 - Mutable by default (`name: type = value`), immutable with `const`.
 - Type annotations are optional when inference is possible; `const` requires an initializer.
 - Bare `name = value` declares a variable when `name` is new, and assigns when it already
   resolves (local, parameter, field, global).
 - Top-level variables are module globals (`__VeyraProgram` static fields). In executables their
-  initializers run as statements in program order inside generated `Main`, so side effects and
-  dependency order between top-level statements are preserved.
-
-### Types
+  initializers run as statements in program order inside generated `Main`.
 
 Primitives: `int`, `uint`, `long`, `ulong`, `short`, `ushort`, `byte`, `sbyte`, `float`,
 `double`, `bool`, `char`, `string`, `void`, `dynamic`.
@@ -143,7 +222,7 @@ Collections map to distinct runtime types (never one `List<object>`):
 | Veyra | Meaning | C# / runtime |
 | --- | --- | --- |
 | `T[]` | dynamic list | `VeyraList<T>` |
-| `T[N]` | fixed array | `T[]` (length checked at compile time for literals; `T[N]` without initializer allocates N defaults) |
+| `T[N]` | fixed array | `T[]` (length checked for literals; `T[N]` without initializer allocates N defaults) |
 | `set[T]` | insertion-ordered set | `VeyraSet<T>` |
 | `dict[T]` | string-keyed dictionary | `VeyraDict<T>` |
 | `dynamic` | explicit dynamic value | `object` + runtime helpers |
@@ -152,141 +231,62 @@ Collections map to distinct runtime types (never one `List<object>`):
 `[1, "two"]` with no expected type is a list with dynamic element type (`VeyraDynamicList`).
 `{6, 7}` is a set literal; `{ width: 1080 }` is a dictionary literal.
 
-List API: `add`, `insert(index, item)`, `remove(item)`, `removeAt(index)`, `contains`, `indexOf`,
-`clear`, `length`, `forEach`, `map`, `filter`, `any`, `all`, `reduce(initial, callback)`.
-Sets: `add`, `remove`, `contains`, `clear`, `length`. Dictionaries: `get(key)`, `set(key, value)`,
-`contains(key)`, `remove(key)`, `clear()`, `keys()`, `values()`, `length`, plus index/member access
-(`settings["width"]`, `settings.width`). Fixed arrays: `length`, `contains`, `indexOf`, indexing.
-Dynamic values support indexing, `.length`, list methods, and operators through `VeyraRuntime`.
+- Lists: `add`, `insert(index, item)`, `remove(item)`, `removeAt(index)`, `contains`, `indexOf`,
+  `clear`, `length`, `forEach`, `map`, `filter`, `any`, `all`, `reduce(initial, callback)`.
+- Sets: `add`, `remove`, `contains`, `clear`, `length`.
+- Dictionaries: `get(key)`, `set(key, value)`, `contains(key)`, `remove(key)`, `clear()`,
+  `keys()`, `values()`, `length`, plus index/member access (`settings["width"]`, `settings.width`).
+- Fixed arrays: `length`, `contains`, `indexOf`, indexing.
+- Dynamic values support indexing, `.length`, list methods, and operators through `VeyraRuntime`.
 
-### Functions
+### Functions and control flow
 
-- `fn name(params) = expression` or block bodies with `-> ReturnType` (optional; return type is
-  inferred when omitted).
-- Function overloading on parameter types; `override fn` for class methods.
-- Lambdas: `(x: int) => x * 2`, `x => x + 1`, block lambdas; closures capture outer locals
-  (hoisted toward function scope).
-- `print(...)` is a builtin; standard functions (`sqrt`, `pow`, `abs`, `floor`, `ceil`, `round`,
+- `fn name(params) = expression` or block bodies with `-> ReturnType` (optional; inferred when
+  omitted). Function overloading on parameter types; `override fn` for class methods.
+- Lambdas: `(x: int) => x * 2`, `x => x + 1`, block lambdas; closures capture outer locals.
+- `print(...)` is a builtin. Standard functions (`sqrt`, `pow`, `abs`, `floor`, `ceil`, `round`,
   `min`, `max`, `parseInt`, `parseFloat`, `toString`, `readLine`, `readFile`, `writeFile`,
   `appendFile`, `fileExists`, `directoryExists`, `deleteFile`, `random`, `now`, `sleep`, `exit`,
   `panic`, `assert`) require `import std`.
-- `round` uses .NET `Math.Round`, so midpoint values round to even (`round(2.5) == 2`).
+- `if` / `else if` / `else` (parentheses optional), `while`, `loop` (with `break`/`continue`),
+  `for (item in iterable)`, `switch` with `case` patterns and `default`, `match` expressions.
+  `match` arms must be exhaustive. Literal, enum, external/native constant, wildcard and binding
+  patterns are supported; constructor patterns are rejected with `VEY3065`.
 
-### Control flow
-
-`if` / `else if` / `else` (parentheses optional), `while`, `loop` (with `break`/`continue`),
-`for (item in iterable)`, `switch` with `case` patterns and `default`, `match` expressions.
-`match` arms must be exhaustive: enum subjects need all members or a wildcard/binding; other
-subjects need a catch-all arm. `match` arms may all produce values or all produce no value.
-Literal, enum, external/native constant, wildcard, and binding patterns are supported;
-constructor/deconstruction patterns are rejected with a diagnostic (`VEY3065`).
-
-### Visibility, local imports and modules
-
-Each `.vey` file is a module. `import "utils.vey"` and `import "models/player.vey"` load
-another source file relative to the importing file, the project directory, or a configured
-source directory. Missing files report `VEY5206`; circular imports report `VEY5207`.
-Declarations are `internal` (visible project-wide) by default; `private` restricts access to
-the declaring source file (`VEY3006`); `public` exposes declarations to importers.
-
-### Static members and namespaces
-
-Classes and structs support `static` fields, `static const` fields and `static fn` methods,
-accessed through the type name (`MathUtils.PI`, `MathUtils.square(5)`). Instance members
-cannot be used as static members and vice versa (`VEY3082`). `namespace A.B { ... }` blocks
-flatten declarations into a full name; namespaces can span files, are imported with
-`import A.B`, and can be referenced with qualified names (`A.B.fn(...)`).
-
-### Dynamic operators
-
-Dynamic values support arithmetic, comparison, `+` string concatenation, bitwise
-`& | ^ << >> ~`, and all compound assignments (`+= -= *= /= %= &= |= ^= <<= >>=`) including
-through dynamic indexing. Indexed compound assignments and increments evaluate the target
-and index once. Invalid operand types raise a catchable runtime `Error`.
-
-### Classes, structs, enums
+### Classes, structs, enums and exceptions
 
 - Classes have reference semantics, primary constructor parameters (`class Player(name: string)`),
   fields with initializers, methods, single inheritance with `extends Base(args)`, `self`, `super`.
 - Structs have value semantics and compile to C# `record struct` with a full-field constructor.
-  All fields must be supplied to the constructor.
+  Struct field initializers act as defaults for omitted trailing constructor arguments.
 - Enums have optional underlying integral types (`enum Status: byte { ... }`) and explicit values.
+- `try` / `catch (Type name)` / `finally`, `throw new Error("message")`. Built-in exception types
+  map to .NET exceptions (`Error` → `VeyraError`); custom exception classes can extend `Error`,
+  and .NET exception types can be caught; `error.message` maps to `Message`.
 
-### Exceptions
+### Visibility, local imports, namespaces and static members
 
-`try` / `catch (Type name)` / `finally`, `throw new Error("message")`. Built-in exception types
-map to .NET exceptions (`Error` → `VeyraError`), custom exception classes can extend `Error`,
-and .NET exception types (for example `FileNotFoundException`) can be caught; `error.message`
-maps to `Message`.
+- Each `.vey` file is a module. `import "utils.vey"` and `import "models/player.vey"` load
+  another source file relative to the importing file, the project directory, or a configured
+  source directory. Missing files report `VEY5206`; circular imports report `VEY5207`.
+- Declarations are `internal` (visible project-wide) by default; `private` restricts access to
+  the declaring source file (`VEY3006`); `public` exposes declarations to importers.
+- `namespace A.B { ... }` blocks flatten declarations into a full name; namespaces can span
+  files, are imported with `import A.B`, and can be referenced with qualified names.
+- Classes and structs support `static` fields, `static const` fields and `static fn` methods,
+  accessed through the type name (`MathUtils.PI`, `MathUtils.square(5)`). Instance members
+  cannot be used as static members and vice versa (`VEY3082`).
 
-### Strings and comments
+### Dynamic operators, strings and comments
 
-Ordinary `"..."` strings with escapes, character literals `'a'`, and single-line interpolated
-strings `` `Hello, ${name}!` ``. Multiline strings use `"""` as both opening and closing
-delimiter: a newline directly after the opening delimiter is trimmed, backslash escapes are
-processed, and the common leading indentation of all non-blank content lines is removed
-(dedented). Comments: `// ...`, `# ...`, `/* ... */`, and documentation comments `/** ... */`
-(kept as comment trivia for tooling). Comment syntax is not tied to a profile parser frontend.
-The formatter preserves multiline string lines verbatim.
+- Dynamic values support arithmetic, comparison, `+` string concatenation, bitwise
+  `& | ^ << >> ~`, and all compound assignments (`+= -= *= /= %= &= |= ^= <<= >>=`) including
+  through dynamic indexing. Invalid operand types raise a catchable runtime `Error`.
+- Ordinary `"..."` strings with escapes, character literals `'a'`, single-line interpolated
+  strings `` `Hello, ${name}!` ``, and `"""` multiline strings with indentation dedenting.
+- Comments: `// ...`, `# ...`, `/* ... */`, and documentation comments `/** ... */`.
 
-### Imports and interoperability
-
-- `import std` — standard library.
-- `import System.IO` — .NET namespaces and types, including restored package assemblies.
-- `import "native_demo.h" @link("native_demo")` — C headers in the project directory, `native/`
-  or `include/`. Supported: C functions, C enum constants, opaque native struct values passed
-  to and returned from native calls, pointers, `const char*` ↔ `string`, and sequential ABI
-  layout for struct declarations. Functions become `DllImport` declarations with
-  `CallingConvention.Cdecl` and `ExactSpelling = true`. Variadic functions are skipped with a
-  warning (`VEY3042`), and native struct construction belongs to a later milestone (see Known
-  limitations).
-
-#### External .NET APIs
-
-Imported .NET namespaces and restored NuGet packages expose their public API directly:
-
-- Call static and instance methods, including overloads (resolved by argument types with
-  numeric widening, literal conversions and supported boolean conversions).
-- Read and write public instance fields/properties and writable static fields/properties;
-  read enum members and constants.
-- Construct structs and classes with their public constructors and pass values to external
-  methods. Mutable structs can be updated through fields/properties (`player.Y -= speed * dt`).
-- Access nested types with dot syntax (`Outer.Inner(5)`).
-- `System.Boolean` maps to Veyra `bool`. External types that define an implicit conversion to
-  `bool` (for example Raylib-cs `CBool`) or `operator true` are boolean-like: they work in
-  `if`/`while` conditions, with `!`, `&&`, `||`, equality against `bool`, and when passed to
-  functions expecting `bool`. `bool` values pass to parameters whose external type has an
-  implicit conversion from `bool`. Generated C# uses explicit conversions such as
-  `((bool)(expr))`; `operator true` uses a conditional expression. Other numbers, strings,
-  objects and structs without such operators are never treated as booleans (`VEY3004`,
-  `VEY3079`, `VEY3080`).
-
-Raylib-cs 8.1.0 example (the original `Color.Lavender` is not part of that API):
-
-```veyra
-import Raylib_cs
-import System.Numerics
-
-player = Vector2(640, 360)
-while (!Raylib.WindowShouldClose()) {
-    dt = Raylib.GetFrameTime()
-    if (Raylib.IsKeyDown(KeyboardKey.D)) {
-        player.X += 300.0 * dt
-    }
-    Raylib.BeginDrawing()
-    Raylib.ClearBackground(Color.DarkBlue)
-    Raylib.DrawCircleV(player, 20, Color.Violet)
-    Raylib.EndDrawing()
-}
-```
-
-In Raylib-cs 8.1.0 `Color` has static fields `DarkBlue`, `White`, `Violet`, `Purple`,
-`SkyBlue` and others, but no `Lavender` (Veyra reports `VEY3084`). Use `Color.Violet` or
-construct a color with the public `Color(230, 230, 250)` constructor. This sample was compiled
-to C# and to a runnable executable with Raylib-cs 8.1.0; the window loop was not executed in
-the test environment because it has no X11/graphical display.
-
-## Language profiles
+### Language profiles
 
 Three built-in profiles share the same AST, semantics, IR, and code generator; only the parser
 frontend and variable templates differ:
@@ -296,12 +296,9 @@ frontend and variable templates differ:
   word operators `and`/`or`/`not`, `elif`.
 - **Lua** — keyword-delimited syntax (`function ... end`, `then`, `do`, `elseif`).
 
-`.langdef` profiles can override `block_style`, `variable.mutable` / `variable.immutable`
-variable templates (`{name}`, `{:type}`, `{:type?}`, `{value}`, plus `scope { }` mappings) and
-keywords, and inherit with `profile "Name" extends "Base" { ... }`. Function templates with
-`{parameters}` are reserved in the template syntax but not implemented yet; invalid templates
-produce `VEY41xx` diagnostics. Validation reports diagnostics
-(`VEY41xx`). `Default` is reserved and cannot be overridden or installed.
+`.langdef` profiles can override `block_style`, variable templates, and keywords, and inherit
+with `profile "Name" extends "Base" { ... }`. User profiles live in `~/.veyra/profiles`
+(`VEYRA_HOME` overrides `~/.veyra`); project profiles live in `<project>/profiles`.
 
 ```bash
 veyra profile list
@@ -310,14 +307,11 @@ veyra profile create MyLang --extends Python
 veyra profile use MyLang              # selects it in veyra.toml
 ```
 
-User profiles live in `~/.veyra/profiles` (`VEYRA_HOME` overrides `~/.veyra`); project profiles
-live in `<project>/profiles`.
-
 ## Project manifest (`veyra.toml`)
 
 ```toml
 [project]
-name = "MyApp"
+name = "MyGame"
 version = "0.1.0"
 entry = "src/main.vey"
 
@@ -332,15 +326,19 @@ sources = ["src"]
 [dotnet]
 target_framework = "net10.0"
 
+[assets]
+directories = ["assets"]     # contents copied to output root and embedded
+files = ["extra/credits.txt"] # individual files keep project-relative paths
+
 [publish]
-runtime = "linux-x64"
+runtime = "linux-x64"        # optional default; "all" expands to every supported runtime
 self_contained = false
 
 [compiler]
 format_version = 1
 
 [dependencies]
-"Some.Package" = "1.0.0"
+"Raylib-cs" = "8.1.0"
 
 [packages]
 local = "../pkgsrc"          # optional package source (directory or URL)
@@ -348,79 +346,328 @@ local = "../pkgsrc"          # optional package source (directory or URL)
 
 Unknown keys produce warnings; invalid values produce error diagnostics with file locations.
 
-## CLI
+## Project assets
 
-```
-veyra new <name> [--profile <p>]      veyra init [--profile <p>]
-veyra run [file.vey] [-- args...]     veyra build [--release]
-veyra check                           veyra clean
-veyra transpile [-o <file.cs|dir>]    veyra format [files...] [--check]
-veyra add <Pkg[@ver]>                 veyra remove <Pkg>
-veyra restore                         veyra update [Pkg]
-veyra publish [--runtime <rid>] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]
-veyra setup vscode | zed
-veyra profile list|install|create|use
-veyra dotnet install [version] | path [dir] | bin --file <p>|--folder <d> | remove [version] | list | info | use <version> | detect
+Veyra applications can include textures, sounds, fonts, data files and other assets. Configure
+directories and/or individual files in `[assets]`:
+
+```toml
+[assets]
+directories = ["assets"]
+files = ["extra/credits.txt", "LICENSE.txt"]
 ```
 
-- `veyra run` finds the project, reads `veyra.toml`, resolves dependencies and the profile,
-  compiles to C#, builds with Roslyn, and executes the result. `-- <args>` are forwarded.
-- `veyra build` compiles through the .NET SDK into `build/debug/` or `build/release/` with a
-  runnable apphost (`<name>` or `<name>.exe`), `<name>.dll`, `.deps.json`,
-  `.runtimeconfig.json` and `Veyra.Runtime.dll` (or a plain library DLL for
-  `target = "library"`). Debug builds keep portable symbols; Release builds optimize and omit
-  application PDBs. Failed builds remove stale output for that configuration.
-- Incremental compilation caches the generated C# and diagnostics under
-  `obj/veyra-cache/` keyed by content hashes of sources, `veyra.toml`, profile/`.langdef`
-  files, compiler/runtime version, references and configuration. `veyra run`, `check`,
-  `build`, `build --release` and `transpile` use the cache automatically; `--verbose` prints
-  checked/changed/reused file counts. Corrupted cache entries are ignored and rebuilt;
-  `veyra clean` removes `build/` and `obj/`.
-- `veyra check` runs lexer, parser and semantic analysis only, printing diagnostics as
-  `file(line,col): severity CODE: message`.
-- `veyra transpile` prints generated C# or writes it to a file/directory without compiling it.
-- `veyra format` respects the active profile: brace profiles get normalized indentation
-  (4 spaces) and whitespace; layout/keyword profiles preserve significant indentation and
-  normalize line endings, trailing whitespace and blank lines. `--check` exits non-zero when a
-  file would change.
-- `veyra setup vscode` / `veyra setup zed` writes editor settings and build/run/check tasks.
+Example project layout:
 
-### Packages
+```text
+MyGame/
+├── src/
+│   └── main.vey
+├── assets/
+│   ├── textures/
+│   │   └── player.png
+│   ├── sounds/
+│   └── fonts/
+├── extra/
+│   └── credits.txt
+├── veyra.toml
+└── veyra.lock.json
+```
+
+Rules:
+
+- **Directories** copy their contents to the output root, preserving relative paths. With
+  `directories = ["assets"]`, `assets/textures/player.png` becomes `textures/player.png`.
+- **Individual files** keep their path relative to the project directory. `extra/credits.txt`
+  becomes `extra/credits.txt`.
+- Assets are copied to `build/debug/`, `build/release/` and every `publish/` output, and are
+  also embedded in the application assembly as manifest resources under `veyra.assets/<key>`.
+- Source files (`.vey`), build outputs, package folders, caches and development artifacts
+  (`bin`, `obj`, `build`, `publish`, `packages`, `.git`, `.veyra`, `node_modules`, hidden
+  files, `*.pdb`, `*.tmp`, `veyra.toml`, `veyra.lock.json`) are skipped automatically.
+- Missing or invalid paths fail with diagnostics: `VEY5450` missing directory, `VEY5451`
+  missing file, `VEY5452` invalid/outside path, `VEY5453` duplicate destination, `VEY5454`
+  wrong entry kind or source directory, `VEY5455` development artifact listed explicitly,
+  `VEY5456` invalid manifest value.
+- Compilation cache keys include asset content hashes, so changed assets rebuild the assembly.
+  Unchanged assets are not rewritten on disk.
+
+### Asset API
+
+No import is needed for the built-in `Assets` API:
+
+```veyra
+import std
+
+if Assets.exists("textures/player.png") {
+    print("found")
+}
+
+# Read text directly from the embedded asset.
+config = Assets.readText("extra/credits.txt")
+print(config)
+
+# Extract to a per-build temporary file and use the returned path with file-based APIs.
+texturePath = Assets.load("textures/player.png")
+print(readFile(texturePath))
+```
+
+| Function | Result | Use |
+| --- | --- | --- |
+| `Assets.exists(path)` | `bool` | Check whether an embedded asset exists. |
+| `Assets.load(path)` | `string` | Extract the asset to a cache file and return its full path. Use with Raylib `LoadTexture`, sound loaders and other file APIs. |
+| `Assets.readText(path)` | `string` | Read an embedded UTF-8 text asset. |
+| `Assets.readBytes(path)` | `byte[]` | Read an embedded binary asset as bytes (available to C# and .NET interop consumers). |
+
+`Assets.load` writes to the OS temp directory under `veyra-assets/<assembly-build-id>/<path>`.
+Set `VEYRA_ASSET_CACHE` to use another cache root. Missing assets raise a catchable Veyra
+`Error` with a clear message. Asset paths use `/` (or `\` on Windows) and cannot be absolute
+or contain `..`.
+
+### Assets in single-file executables
+
+`veyra publish --single-file` embeds assets inside the assembly as real .NET manifest
+resources; it does not rely on loose files next to the executable. `Assets.load` extracts the
+resource at runtime when a native library needs a file path. This works on Windows, Linux and
+macOS, including when the executable is moved away from the project directory.
+
+## Package management
 
 Dependencies are restored from sources in `[packages]` (local directories or the NuGet v3
 flat-container API, default `https://api.nuget.org/v3-flatcontainer/`), extracted under
 `packages/<id>/<version>/`, pinned in `veyra.lock.json` (resolved version, SHA-256 for
 downloaded `.nupkg` files, assembly paths and native asset paths), and referenced during
-compilation. Locked entries are reused on `restore`/`run` unless missing or unless `update` is
-requested. Restored assemblies are copied next to built executables. Native assets under
-`runtimes/<rid>/native/` (for example `libraylib.so` or `raylib.dll`) are copied for the host
-runtime on `build`/`run` and for the selected `--runtime` on `publish`.
+compilation.
 
-### Publishing
+```bash
+veyra add Raylib-cs               # add latest compatible version and restore
+veyra add Raylib-cs@8.1.0         # pin a version
+veyra restore                     # restore all dependencies from veyra.toml
+veyra update [Package]            # update one or all dependencies
+veyra remove Raylib-cs
+```
 
-`veyra publish` stages the generated C# under `obj/publish/`, writes a `.csproj`, and runs
-`dotnet publish` with the manifest `.NET` target framework.
+Locked entries are reused on `restore`/`run` unless missing or unless `update` is requested.
+Restored assemblies are copied next to built executables. Native assets under
+`runtimes/<rid>/native/` (for example `libraylib.so`, `raylib.dll`, `libraylib.dylib`) are
+copied for the host runtime on `build`/`run` and only for the selected `--runtime` on
+`publish`, so Windows native libraries are never bundled into Linux builds or vice versa.
 
-- `--runtime` accepts the official RIDs `win-x64`, `win-x86`, `win-arm64`, `linux-x64`,
-  `linux-arm64`, `linux-arm`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64` and `osx-arm64`;
-  unsupported values fail with `VEY5442`.
-- Output goes to `publish/<rid>/` when a runtime is selected, otherwise `publish/`, or to `-o`.
-  Publishing never deletes unrelated files that already exist in the output directory.
+## C# and .NET interoperability
+
+- `import System.IO` imports .NET namespaces and types, including restored package assemblies.
+- `import "native_demo.h" @link("native_demo")` imports C headers from the project directory,
+  `native/` or `include/`. C functions, enum constants, opaque native struct values, pointers,
+  `const char*` ↔ `string`, and sequential struct layouts are supported. Functions become
+  `DllImport` declarations with `CallingConvention.Cdecl` and `ExactSpelling = true`.
+- External .NET APIs expose public static/instance methods, overloads, fields, properties,
+  enum members, constants, constructors, nested types, and mutable struct fields/properties.
+  External types with implicit conversion to `bool` (for example Raylib-cs `CBool`) or
+  `operator true` work in conditions, `!`, `&&`, `||`, equality against `bool`, and when passed
+  to `bool` parameters. Generated C# uses explicit casts such as `((bool)(expr))`.
+- Unsupported interop forms report diagnostics; numbers, strings, objects and structs without
+  boolean conversions are never treated as booleans (`VEY3004`, `VEY3079`, `VEY3080`).
+
+See [Known limitations](#known-limitations-and-design-decisions) for current interop gaps.
+
+## Raylib-cs integration
+
+Create a project, add Raylib-cs 8.1.0 and add an asset:
+
+```bash
+veyra new MyGame
+cd MyGame
+veyra add Raylib-cs@8.1.0
+mkdir -p assets/textures
+# add assets/textures/player.png
+```
+
+`veyra new` already puts `[assets] directories = ["assets"]` in `veyra.toml`. Replace
+`src/main.vey` with this complete example:
+
+```veyra
+import Raylib_cs
+import System.Numerics
+
+screenWidth = 960
+screenHeight = 540
+
+Raylib.InitWindow(screenWidth, screenHeight, "Veyra + Raylib-cs")
+Raylib.SetTargetFPS(60)
+
+player = Vector2(screenWidth / 2, screenHeight / 2)
+texture = Raylib.LoadTexture(Assets.load("textures/player.png"))
+
+while (!Raylib.WindowShouldClose()) {
+    dt = Raylib.GetFrameTime()
+    if (Raylib.IsKeyDown(KeyboardKey.W)) {
+        player.Y -= 300.0 * dt
+    }
+    if (Raylib.IsKeyDown(KeyboardKey.S)) {
+        player.Y += 300.0 * dt
+    }
+    if (Raylib.IsKeyDown(KeyboardKey.A)) {
+        player.X -= 300.0 * dt
+    }
+    if (Raylib.IsKeyDown(KeyboardKey.D)) {
+        player.X += 300.0 * dt
+    }
+
+    Raylib.BeginDrawing()
+    Raylib.ClearBackground(Color.DarkBlue)
+    Raylib.DrawTexture(texture, 20, 20, Color.White)
+    Raylib.DrawCircleV(player, 20, Color.Violet)
+    Raylib.DrawText("Built with Veyra!", 20, 20, 30, Color.White)
+    Raylib.DrawFPS(20, 60)
+    Raylib.EndDrawing()
+}
+
+Raylib.UnloadTexture(texture)
+Raylib.CloseWindow()
+```
+
+Run and publish:
+
+```bash
+veyra run
+veyra build --release
+veyra publish --runtime win-x64 --single-file
+veyra publish --runtime all --single-file
+```
+
+Raylib-cs 8.1.0 notes:
+
+- `Color.Lavender` does not exist in that version. Use `Color.Violet`, `Color.DarkBlue`,
+  `Color.White` or the public `Color(230, 230, 250)` constructor. Veyra reports `VEY3084` for
+  a missing member.
+- `Assets.load("textures/player.png")` extracts the embedded texture to a temporary file and
+  returns a path that `Raylib.LoadTexture` accepts in normal, release and single-file builds.
+- The sample compiles and builds to an executable with Raylib-cs 8.1.0 and its native library.
+  A game window cannot open in headless CI environments without a display and X11 libraries;
+  run `veyra run` on a desktop to verify the loop visually.
+
+## Build configurations and incremental builds
+
+- `veyra build` produces `build/debug/` (portable symbols, debug optimization).
+- `veyra build --release` produces `build/release/` (optimized, no application PDB).
+- Both produce a runnable apphost (`<name>` or `<name>.exe`), `<name>.dll`, `.deps.json`,
+  `.runtimeconfig.json` and `Veyra.Runtime.dll`, plus configured assets and package native
+  libraries. A library project produces a plain `.dll`.
+- Failed builds remove stale output for that configuration.
+- Incremental compilation caches generated C# and diagnostics under `obj/veyra-cache/`, keyed
+  by content hashes of sources, `veyra.toml`, assets, profile/`.langdef` files, compiler/runtime
+  version, references and configuration. `veyra run`, `check`, `build`, `publish` and
+  `transpile` use the cache; `--verbose` prints checked/changed/reused counts. Corrupted cache
+  entries are ignored and rebuilt; `veyra clean` removes `build/` and `obj/`.
+- `veyra build -o <dir>` writes to a custom output directory.
+
+## Publishing
+
+`veyra publish` stages generated C# under `obj/publish/`, writes a `.csproj` with project
+assets and package references, and runs `dotnet publish`.
+
+```bash
+veyra publish                                    # host/portable publish to publish/
+veyra publish --runtime win-x64                  # publish/win-x64/
+veyra publish --runtime linux-x64 --single-file
+veyra publish --runtime all --single-file
+veyra publish --runtime win-x64 --framework-dependent
+veyra publish --runtime linux-x64 --aot
+```
+
+- `--runtime` accepts `win-x64`, `win-x86`, `win-arm64`, `linux-x64`, `linux-arm64`,
+  `linux-arm`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64`, `osx-arm64`, or `all`.
+  `all` expands to `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`.
+  Unsupported values fail with `VEY5442`.
+- Output layout: `publish/<rid>/` for runtime-specific publishes, or `publish/` without a
+  runtime. `-o <dir>` overrides the output for a single runtime; with `--runtime all`, each
+  runtime goes into `<dir>/<rid>/`.
 - Runtime-specific publishes are self-contained by default; use `--framework-dependent` (or
   `--self-contained=false`) for a runtime-dependent build. `--self-contained` forces a
   self-contained build.
-- `--single-file` produces one executable (self-contained or framework-dependent).
-- `--aot` publishes with Native AOT (`PublishAot=true`) on a self-contained runtime. Verified
-  on `linux-x64` with the default app template (native ELF executable, same output); it needs
-  the .NET Native AOT toolchain/runtime packs and a C compiler, and programs that rely on
-  runtime features unsupported by trimming/Native AOT are not guaranteed to publish.
+- `--single-file` produces one application executable per runtime. Project assets are embedded
+  in the assembly; package native libraries are bundled and extracted with the .NET single-file
+  mechanism, so assets and native dependencies work without loose files. Existing unrelated
+  files in an output directory are preserved.
+- `--runtime all` publishes each runtime independently, compiles and restores dependencies
+  once, continues after a failed target, prints a success/failure summary, and exits non-zero
+  if any target fails. Each target uses only its own native package assets.
+- `--aot` publishes with Native AOT (`PublishAot=true`) on a self-contained runtime. It needs
+  the .NET Native AOT toolchain/runtime packs and a matching C compiler for the target OS; when
+  publishing `--runtime all`, AOT succeeds only where the cross-target native toolchain is
+  installed. Programs relying on runtime features unsupported by trimming/AOT are not
+  guaranteed to publish.
 - The framework-dependent apphost requires a compatible installed .NET runtime.
+
+Release artifacts are built with `bash scripts/package-release.sh` and the GitHub Actions
+workflow in `.github/workflows/release.yml`. See [docs/RELEASING.md](docs/RELEASING.md).
+
+## VS Code integration
+
+Install the release `.vsix`:
+
+```bash
+code --install-extension veyra-language-1.0.0.vsix
+```
+
+Then run `veyra setup vscode` in a project. It writes `.vscode/settings.json` (file
+associations and indentation), `.vscode/tasks.json` (build, run, check and format tasks) and
+`.vscode/extensions.json` (recommends `veyra.veyra-language`).
+
+The extension provides syntax highlighting, snippets, live diagnostics, completion, hover, go
+to definition, find references, rename, signature help, document symbols, formatting and
+semantic tokens. Release packages bundle a self-contained language server for all six
+supported platforms in `server/<rid>/veyra-lsp(.exe)`, so no development checkout or .NET
+runtime is required for editor features.
+
+Settings:
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `veyra.server.path` | `""` | Custom `Veyra.LanguageServer.dll` or native server executable. |
+| `veyra.dotnet.path` | `""` | Path to `dotnet` for DLL servers or CLI DLLs. |
+| `veyra.cli.path` | `""` | Path to the `veyra` CLI executable or `veyra.dll`. |
+| `veyra.trace.server` | `"off"` | LSP tracing (`off`, `messages`, `verbose`). |
+
+See [editors/vscode/README.md](editors/vscode/README.md) for extension commands and packaging
+details. `veyra setup zed` writes Zed file types and tasks.
+
+## CLI reference
+
+```text
+veyra new <name> [--profile <p>]      veyra init [--profile <p>]
+veyra run [file.vey] [-- args...]     veyra build [--release] [--verbose] [-o <dir>]
+veyra check [file.vey]                veyra clean
+veyra transpile [-o <file.cs|dir>]    veyra format [files...] [--check]
+veyra add <Pkg[@ver]>                 veyra remove <Pkg>
+veyra restore                         veyra update [Pkg]
+veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]
+veyra setup vscode | zed
+veyra profile list|install|create|use
+veyra dotnet install [version] | path [dir] | bin --file <p>|--folder <d> | remove [version] | list | info | use <version> | detect
+```
+
+- All project commands accept `--project <dir>`. `veyra help <command>` prints usage.
+- Paths with spaces work in project directories, `-o` directories, `--project`, and package
+  paths. PowerShell, bash and zsh use the same argument syntax.
+- Exit codes: `0` success, `1` build/runtime/validation failure, `2` command-line usage error.
+- Unknown commands/options and missing option values report `VEY5001`, `VEY5002` or `VEY5003`.
+- `veyra run` finds the project, resolves dependencies and the profile, compiles to C#, builds
+  with Roslyn, and executes the result. `-- <args>` are forwarded.
+- `veyra check` runs lexer, parser and semantic analysis only, printing diagnostics as
+  `file(line,col): severity CODE: message`.
+- `veyra transpile` prints generated C# or writes it to a file/directory without compiling it.
+- `veyra format` respects the active profile; `--check` exits non-zero when a file would change.
+- `veyra add` errors leave `veyra.toml` unchanged (`VEY5412`). Missing packages report
+  configured sources (`VEY5402`) and failed restores report the cause.
+- A missing .NET SDK while building/publishing reports a hint to install .NET SDK 10.0, set
+  `DOTNET_ROOT`, or run `veyra dotnet install`.
 
 ### .NET SDK management
 
 Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
 
-- `dotnet install [version]` downloads the official `dotnet-install` script and installs an SDK
+- `dotnet install [version]` downloads the official `dotnet-install` script and installs a SDK
   into the managed root (default `$VEYRA_HOME/dotnet`, changeable with `dotnet path`).
 - `dotnet bin --file <path>` / `--folder <dir>` registers an existing SDK as **external**.
 - `dotnet remove [version]` removes only Veyra-managed installations and never removes external
@@ -429,10 +676,40 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
 - `dotnet list`, `dotnet info`, `dotnet detect` inspect registry and detected SDKs.
 - Execution uses `VEYRA_DOTNET` if set, then a `global.json`-matching registered SDK, then a
   managed SDK, then a detected system SDK.
+- `veyra dotnet install` needs network access to download the official install script; offline
+  environments can register an existing SDK with `veyra dotnet bin`.
+
+## Troubleshooting
+
+- **`No veyra.toml found` (`VEY5200`)** — run the command inside a project or pass
+  `--project <dir>`; create a project with `veyra new` or `veyra init`.
+- **`The .NET SDK was not found` / `Cannot run dotnet build`** — install .NET SDK 10.0, set
+  `DOTNET_ROOT`, or run `veyra dotnet install`. `veyra dotnet info` shows the selected host.
+- **Package restore fails (`VEY5401`/`VEY5402`)** — check the package name/version, the
+  `[packages]` sources, network access, or run `veyra restore` for details.
+- **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
+  contents to the output root, files keep project-relative paths. Do not list source files or
+  `src/` as assets.
+- **Asset not found at runtime** — rebuild after changing `[assets]`; check the path key with
+  `Assets.exists`. `Assets.load` extracts files under the temp directory (or `VEYRA_ASSET_CACHE`).
+- **Publishing fails for one runtime (`VEY5441`)** — read the error output and the publish
+  summary; with `--runtime all`, other targets still publish. AOT requires the matching native
+  toolchain; cross-OS self-contained/single-file publishing may need runtime packs from NuGet.
+- **Published app cannot find a native library** — ensure the package has the library under
+  `runtimes/<rid>/native/`, run `veyra restore`, and check the output folder or use
+  `--single-file` to bundle native dependencies.
+- **Raylib `Color.Lavender` error (`VEY3084`)** — that member does not exist in Raylib-cs
+  8.1.0; use `Color.Violet` or `Color(230, 230, 250)`.
+- **Raylib window does not open in CI** — headless Linux environments need a display server
+  and X11 libraries (`libX11`). The build succeeds; run the executable on a desktop.
+- **VS Code extension cannot find the language server** — install the release `.vsix` with
+  bundled servers, or set `veyra.server.path` and `veyra.dotnet.path`; check the **Veyra**
+  output channel.
+- **`veyra format --check` fails** — run `veyra format` to rewrite files, then recheck.
 
 ## Repository layout
 
-```
+```text
 src/Veyra.Core        SourceText, spans, tokens, AST, types, symbols, diagnostics, TOML manifest
 src/Veyra.Lexer       Hand-written lexer + layout indentation preprocessor
 src/Veyra.Profiles    LanguageProfile, .langdef parser, built-ins, ProfileRegistry
@@ -441,11 +718,13 @@ src/Veyra.Semantics   Binder/type checker, .NET metadata resolver (Roslyn), nati
 src/Veyra.Interop     C header parser and native type mapper
 src/Veyra.IR          Canonical typed IR + lowering
 src/Veyra.CodeGen     Structured C# writer, type/naming mapping, Roslyn compilation + executable writer
-src/Veyra.Runtime     Collections, dynamic helpers, standard library
-src/Veyra.Cli         CLI, compiler pipeline, SDK build/publish, cache, formatter, package manager
+src/Veyra.Runtime     Collections, dynamic helpers, standard library, Assets runtime API
+src/Veyra.Cli         CLI, compiler pipeline, asset/package management, SDK build/publish, cache, formatter
 src/Veyra.LanguageServer  LSP server (JSON-RPC over stdio)
 editors/vscode        VS Code extension (grammar, snippets, language client, commands)
-tests/                xUnit tests: Lexer, Parser, Semantics, CodeGen, Integration
+scripts               Release packaging script
+docs                  Releasing guide and release notes
+tests/                xUnit tests: Lexer, Parser, Semantics, CodeGen, LanguageServer, Integration
 ```
 
 The compiler architecture does not depend on brace syntax internally: profiles provide keyword
@@ -455,76 +734,62 @@ roles, variable templates and a block style; all frontends produce the same AST.
 
 `dotnet test Veyra.sln` runs:
 
-- **Veyra.Lexer.Tests** (9) — tokens, literals, escapes, comments, operators, layout indentation,
+- **Veyra.Lexer.Tests** — tokens, literals, escapes, comments, operators, layout indentation,
   diagnostics, source locations.
-- **Veyra.Parser.Tests** (14) — variables, functions, classes/inheritance/overrides, structs,
-  enums, control flow, match, collections (set vs dictionary), imports, try/catch/throw, lambdas,
-  Python and Lua profile syntax, error diagnostics.
-- **Veyra.Semantics.Tests** (21) — inference, type mismatch diagnostics, undeclared names, const
-  mutability, overloads, return inference, inheritance/override checks, structs, enums, collection
-  typing, fixed array sizes, match exhaustiveness, dynamic member restrictions, std imports,
-  lambdas/closures, native headers, layout profile analysis, argument errors.
-- **Veyra.CodeGen.Tests** (14) — generated structure, `Main` renaming, distinct collection
-  mappings, deferred global initialization order, match IIFEs, lambdas/`foreach`, exceptions,
-  structs, dynamic helpers, P/Invoke attributes, interpolation, library output, Roslyn compile
-  success.
-- **Veyra.LanguageServer.Tests** (14) — in-process LSP features and real stdio JSON-RPC tests
-  (initialize, diagnostics with versions, incremental edits, completion, hover, definition,
-  references, rename, signature help, document symbols, formatting, semantic tokens).
-- **Veyra.Integration.Tests** (35) — compiles and executes real programs and checks exact stdout:
-  hello world, variables/functions, control flow, classes/inheritance/super, structs/enums/match,
-  collections, lambdas/closures, exceptions/custom types, standard library, .NET interop with
-  file I/O and caught .NET exceptions, native C shared library calls (when `gcc` is available),
-  Python and Lua profile programs, unhandled exception exit codes, CLI commands (`new`, `init`,
-  `check`, `build`, `transpile`, `format`, `clean`, `profile`, `setup`, `dotnet`, `add`/`restore`/
-  `remove`), formatter preservation of multiline strings and interpolated braces, semantic
-  version selection for packages, and diagnostics with source locations. Milestone tests also
-  cover local imports/visibility/module diagnostics, static members, namespaces, dynamic
-  operators, struct field defaults, Debug/Release apphost builds, cache reuse/invalidation and
-  corruption recovery, and cross-platform/framework-dependent/single-file publishing. External
-  interop tests compile a C# fixture assembly and verify behavior end to end: bool-returning
-  methods, implicit-bool/`operator true` values in conditions and operators, rejection of
-  non-boolean external types, static fields/properties, enum members, struct construction and
-  mutation, overloaded methods, nested types, generated C# with explicit conversions, package
-  native asset copying, and a real Raylib-cs 8.1.0 sample build (when the package is available).
+- **Veyra.Parser.Tests** — variables, functions, classes/inheritance/overrides, structs,
+  enums, control flow, match, collections, imports, try/catch/throw, lambdas, Python and Lua
+  profile syntax, error diagnostics.
+- **Veyra.Semantics.Tests** — inference, type mismatches, undeclared names, const mutability,
+  overloads, return inference, inheritance/override checks, structs, enums, collections,
+  fixed arrays, match exhaustiveness, dynamic members, std imports, lambdas, native headers,
+  layout profiles, argument errors.
+- **Veyra.CodeGen.Tests** — generated structure, `Main` renaming, collection mappings, deferred
+  globals, match IIFEs, lambdas/`foreach`, exceptions, structs, dynamic helpers, P/Invoke,
+  interpolation, library output, Roslyn compilation.
+- **Veyra.LanguageServer.Tests** — in-process LSP features and real stdio JSON-RPC tests.
+- **Veyra.Integration.Tests** — compiles and executes real programs and checks exact stdout:
+  language features, standard library, .NET interop, native C libraries (when `gcc` is
+  available), profiles, CLI commands, packages, cache behavior, external C# interop and
+  Raylib-cs 8.1.0 sample build. Release-readiness tests cover asset discovery/validation,
+  asset directory preservation, incremental asset changes, debug/release assets, embedded
+  single-file asset access, multi-runtime single-file publishing, failure summaries,
+  platform-specific package native assets, single-file native library loading, CLI validation,
+  paths with spaces, and release packaging metadata.
+
+Release artifacts are further verified in this repository by running
+`bash scripts/package-release.sh --version 1.0.0` and checking the generated archives, VSIX
+contents and `SHA256SUMS.txt`.
 
 ## Known limitations and design decisions
 
-- Algebraic enums with payload variants and constructor/deconstruction patterns are not
-  implemented yet. Enums remain integer-based and the unused `VEY3065` diagnostic still marks
-  constructor patterns as unsupported. Exhaustiveness checking therefore covers only the
-  existing value/simple pattern forms.
-- Native C structs: construction from Veyra and direct field read/write (`p.x`), callbacks,
-  unions, bitfields and ownership/lifetime tracking are not implemented; `VEY3105` reports
-  attempted native struct construction. Native structs, pointers and `const char*` still work
-  when passed through C functions, with sequential layout in generated C#.
-- Native AOT publishing is available behind `veyra publish --aot` but only verified on
-  `linux-x64` with the default program; trimming/AOT compatibility of dynamic values, .NET
-  interop and reflection-based library use is not guaranteed, and cross-OS AOT publishing
-  needs the matching native toolchain.
-- `veyra publish` cross-OS self-contained/single-file/AOT builds require the matching .NET
-  runtime packs to be downloadable from NuGet; tests execute linux-x64 outputs and only
-  inspect the produced `win-x64` `.exe` apphost.
-- The formatter remains whitespace/indentation oriented for brace profiles and conservative
-  for layout/keyword profiles; it does not reflow long expressions or parameters. Multiline
-  string bodies and backtick interpolated strings are never altered.
-- Struct field initializers now act as defaults for omitted trailing constructor arguments;
-  classes do not yet get default primary-constructor arguments from field initializers.
-- Custom project templates do not exist yet (`veyra new`/`init` only choose built-in profiles);
-  `veyra update` updates package dependencies and is covered by local package tests.
+- Algebraic enums with payload variants and constructor patterns are not implemented; enums
+  remain integer-based (`VEY3065`).
+- Native C structs: construction from Veyra, direct field read/write (`p.x`), callbacks, unions,
+  bitfields and ownership tracking are not implemented (`VEY3105`). Native structs, pointers
+  and `const char*` work through C functions with sequential layout in generated C#.
+- Native AOT publishing is available with `veyra publish --aot` but is only verified on
+  Linux x64 with simple programs; trimming/AOT compatibility of dynamic values, .NET interop
+  and reflection is not guaranteed, and cross-OS AOT needs the matching native toolchain.
+- `veyra publish` cross-OS self-contained/single-file builds need the matching .NET runtime
+  packs from NuGet. Tests execute host-platform outputs and inspect cross-published binaries.
+- Formatter is whitespace/indentation oriented for brace profiles and conservative for
+  layout/keyword profiles; it does not reflow expressions or parameters. Multiline strings and
+  backtick interpolated strings are preserved.
+- Struct field initializers act as defaults for omitted trailing constructor arguments;
+  classes do not get default primary-constructor arguments from field initializers.
+- Custom project templates do not exist yet (`veyra new`/`init` choose built-in profiles).
 - Generated C# comes from a structured code writer, not `SyntaxFactory` node construction.
-- The cache stores generated C# and diagnostics keyed by full-input content hashes; it does
-  not persist lexer/parser objects or semantic models between processes.
+- The cache stores generated C# and diagnostics keyed by content hashes; it does not persist
+  lexer/parser objects or semantic models between processes.
 - External .NET interop skips generic methods, `params` arrays, and methods with `ref`/`out`/`in`
   parameters, pointer parameters or function pointers. Generic external type arguments,
   external delegates/events and native AOT/trimming of arbitrary external libraries are not
-  supported. Struct mutation through fields/properties requires a variable receiver (C# value
-  semantics; a temporary copy cannot be mutated).
-- The Raylib-cs 8.1.0 sample compiles to a runnable executable and includes the package native
-  library, but its graphical loop was not run here because the environment has no display or
-  X11 libraries. Raylib-cs 8.1.0 has no `Color.Lavender` member; use `Color.Violet` or the
-  `Color(int, int, int)` constructor.
-- The VS Code extension was compiled and packaged as a VSIX, and its language server was
-  tested over stdio; it was not activated inside a running VS Code window in this environment.
-- `veyra dotnet install` needs network access to download the official install script; offline
-  environments can register an existing SDK with `veyra dotnet bin`.
+  supported. Struct mutation through fields/properties requires a variable receiver.
+- `Assets.readBytes` is available as a public runtime method for C#/.NET interop; Veyra code
+  normally uses `Assets.exists`, `Assets.load` and `Assets.readText`.
+- The Raylib-cs sample compiles to a runnable executable with its native library, but its
+  graphical loop is not run in this headless environment (no display or X11 libraries).
+- Release `.vsix` packaging and language-server stdio integration are tested directly; the
+  extension was not activated inside a running VS Code desktop window in this environment.
+- GitHub release creation needs a tag push and `contents: write` permission for the workflow
+  token. The workflow never overwrites an existing release.

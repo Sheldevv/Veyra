@@ -8,3 +8,6 @@ package-lock.json
 .gitignore
 *.vsix
 **/*.ts
+server/**/*.pdb
+server/**/*.xml
+server/**/*.json

@@ -5,6 +5,9 @@ using Veyra.IR;
 
 namespace Veyra.CodeGen;
 
+/// <summary>One project asset to embed as a manifest resource and copy next to the application.</summary>
+public sealed record EmbeddedAsset(string Key, string SourcePath);
+
 public sealed class CodeGenOptions
 {
     public string AssemblyName { get; set; } = "Program";
@@ -14,6 +17,8 @@ public sealed class CodeGenOptions
     public IReadOnlyList<string> ReferencePaths { get; init; } = Array.Empty<string>();
     /// <summary>Native runtime assets from restored packages to copy next to the application.</summary>
     public IReadOnlyList<string> NativeAssetPaths { get; init; } = Array.Empty<string>();
+    /// <summary>Project assets embedded as <c>veyra.assets/&lt;key&gt;</c> resources and copied next to the application.</summary>
+    public IReadOnlyList<EmbeddedAsset> EmbeddedAssets { get; init; } = Array.Empty<EmbeddedAsset>();
     public bool EmitExecutable { get; set; } = true;
     public OptimizationLevel Optimization { get; set; } = OptimizationLevel.Release;
 }
@@ -56,7 +61,17 @@ public sealed class CSharpCompilerService
                 concurrentBuild: false));
 
         using var peStream = new MemoryStream();
-        var emitResult = compilation.Emit(peStream);
+        var resources = new List<ResourceDescription>();
+        foreach (var asset in options.EmbeddedAssets)
+        {
+            if (string.IsNullOrWhiteSpace(asset.Key) || !File.Exists(asset.SourcePath)) continue;
+            var path = asset.SourcePath;
+            var resourceName = "veyra.assets/" + asset.Key.Replace('\\', '/');
+            resources.Add(new ResourceDescription(resourceName, () => File.OpenRead(path), isPublic: true));
+        }
+        var emitResult = resources.Count > 0
+            ? compilation.Emit(peStream, manifestResources: resources)
+            : compilation.Emit(peStream);
         foreach (var diagnostic in emitResult.Diagnostics)
         {
             if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
@@ -137,7 +152,16 @@ public sealed class CSharpCompilerService
         foreach (var asset in options.NativeAssetPaths)
         {
             if (string.IsNullOrWhiteSpace(asset) || !File.Exists(asset)) continue;
-            File.Copy(asset, Path.Combine(outputDirectory, Path.GetFileName(asset)), overwrite: true);
+            var destination = Path.Combine(outputDirectory, Path.GetFileName(asset));
+            if (!File.Exists(destination) || new FileInfo(destination).Length != new FileInfo(asset).Length)
+                File.Copy(asset, destination, overwrite: true);
+        }
+
+        foreach (var asset in options.EmbeddedAssets)
+        {
+            if (string.IsNullOrWhiteSpace(asset.Key) || !File.Exists(asset.SourcePath)) continue;
+            var relative = asset.Key.Replace('/', Path.DirectorySeparatorChar);
+            CopyFileIfChanged(asset.SourcePath, Path.Combine(outputDirectory, relative));
         }
 
         var runtimeConfig = "{\n" +
@@ -150,6 +174,18 @@ public sealed class CSharpCompilerService
         File.WriteAllText(Path.Combine(outputDirectory, options.AssemblyName + ".runtimeconfig.json"), runtimeConfig);
         File.WriteAllText(Path.Combine(outputDirectory, options.AssemblyName + ".deps.json"),
             BuildDepsJson(options.AssemblyName, runtimePath.Length > 0, extraNames));
+    }
+
+    private static void CopyFileIfChanged(string sourcePath, string destinationPath)
+    {
+        var source = new FileInfo(sourcePath);
+        if (!source.Exists) return;
+        var destination = new FileInfo(destinationPath);
+        if (destination.Exists && destination.Length == source.Length && destination.LastWriteTimeUtc == source.LastWriteTimeUtc)
+            return;
+        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+        File.Copy(sourcePath, destinationPath, overwrite: true);
+        try { File.SetLastWriteTimeUtc(destinationPath, source.LastWriteTimeUtc); } catch { /* best effort */ }
     }
 
     private static string BuildDepsJson(string appName, bool includeRuntime, List<string> extraNames)

@@ -5,3 +5,9 @@ obj/
 # Veyra project artifacts
 .veyra/
 *.vyr
+
+# Release and editor packaging artifacts
+release/
+artifacts/
+editors/vscode/server/
+editors/vscode/*.vsix

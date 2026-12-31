@@ -608,7 +608,7 @@ public sealed partial class SemanticAnalyzer
                 var aliasInfo = _metadata.FindTypeByCSharpName(aliasExternal);
                 return new TypeTarget { External = aliasInfo, ExternalType = aliasExternal };
             }
-            var info = _metadata.FindType(name, _namespaces);
+            var info = FindExternalType(name);
             return info is null ? null : new TypeTarget { External = info };
         }
         else
@@ -623,6 +623,18 @@ public sealed partial class SemanticAnalyzer
             var info = _metadata.FindType(name, _namespaces);
             return info is null ? null : new TypeTarget { External = info };
         }
+    }
+
+    private ExternalTypeInfo? FindExternalType(string name)
+    {
+        var info = _metadata.FindType(name, _namespaces);
+        if (info is not null) return info;
+        // Runtime-provided asset API is always available without an import.
+        if (name == "Assets")
+            return _metadata.FindType("Assets", new[] { "Veyra.Runtime" });
+        if (name == "VeyraRuntime" || name == "Std")
+            return _metadata.FindType(name, new[] { "Veyra.Runtime" });
+        return null;
     }
 
     private sealed class TypeTarget

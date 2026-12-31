@@ -33,6 +33,12 @@ public static class SdkBuild
     public static bool IsSupportedRuntime(string runtime) =>
         SupportedRuntimes.Contains(runtime, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Runtimes published by <c>veyra publish --runtime all</c>.</summary>
+    public static readonly string[] AllRuntimes =
+    {
+        "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64",
+    };
+
     public static string CurrentHostRuntime()
     {
         var architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
@@ -76,6 +82,13 @@ public static class SdkBuild
             var fileName = Path.GetFileName(asset);
             references.AppendLine($"    <None Include=\"{SecurityElement.Escape(asset)}\" Link=\"{SecurityElement.Escape(fileName)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
         }
+        foreach (var asset in result.Assets)
+        {
+            if (!File.Exists(asset.SourcePath)) continue;
+            var resourceName = "veyra.assets/" + asset.Key.Replace('\\', '/');
+            references.AppendLine($"    <EmbeddedResource Include=\"{SecurityElement.Escape(asset.SourcePath)}\" LogicalName=\"{SecurityElement.Escape(resourceName)}\" />");
+            references.AppendLine($"    <Content Include=\"{SecurityElement.Escape(asset.SourcePath)}\" Link=\"{SecurityElement.Escape(asset.Key)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
+        }
         var debugSymbols = options.Configuration.Equals("Debug", StringComparison.OrdinalIgnoreCase);
         var properties = new StringBuilder();
         properties.AppendLine("    <OutputType>Exe</OutputType>");
@@ -88,6 +101,7 @@ public static class SdkBuild
         properties.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
         properties.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
         properties.AppendLine("    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>");
+        properties.AppendLine("    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>");
         properties.AppendLine("    <UseAppHost>true</UseAppHost>");
         properties.AppendLine("    <RollForward>LatestMajor</RollForward>");
         properties.AppendLine($"    <DebugType>{(debugSymbols ? "portable" : "none")}</DebugType>");
@@ -102,6 +116,7 @@ public static class SdkBuild
         {
             properties.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
             properties.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
+            properties.AppendLine("    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>");
         }
         if (options.Aot)
         {
@@ -176,7 +191,9 @@ public static class SdkBuild
         }
         catch (Exception ex)
         {
-            error.WriteLine($"error {failureCode}: Cannot run {verb}: {ex.Message}");
+            error.WriteLine($"error {failureCode}: Cannot run {verb} with '{host}': {ex.Message}");
+            if (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
+                error.WriteLine("The .NET SDK was not found. Install .NET SDK 10.0, set DOTNET_ROOT, or run 'veyra dotnet install'.");
             return false;
         }
 
@@ -188,24 +205,52 @@ public static class SdkBuild
             error.WriteLine($"error {failureCode}: {verb} did not produce the expected application output in '{stagedOutput}'.");
             return false;
         }
+        if (!options.SingleFile && !options.Aot)
+        {
+            foreach (var asset in result.Assets)
+            {
+                var stagedAsset = Path.Combine(stagedOutput, asset.Key.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(stagedAsset)) continue;
+                error.WriteLine($"error {failureCode}: Asset '{asset.Key}' was not included in the {verb} output. Check the [assets] configuration and rebuild.");
+                try { if (Directory.Exists(stagedOutput)) Directory.Delete(stagedOutput, recursive: true); } catch { /* best effort */ }
+                return false;
+            }
+        }
 
         try
         {
             Directory.CreateDirectory(options.OutputDirectory);
-            if (!options.Publish)
-            {
-                // A build replaces its configuration directory so stale files from older builds do not remain.
-                foreach (var existing in Directory.EnumerateFiles(options.OutputDirectory))
-                    File.Delete(existing);
-                foreach (var existing in Directory.EnumerateDirectories(options.OutputDirectory))
-                    Directory.Delete(existing, recursive: true);
-            }
+            var stagedFiles = new HashSet<string>(StringComparer.Ordinal);
             foreach (var source in Directory.EnumerateFiles(stagedOutput, "*", SearchOption.AllDirectories))
             {
                 var relative = Path.GetRelativePath(stagedOutput, source);
+                stagedFiles.Add(Path.GetFullPath(Path.Combine(options.OutputDirectory, relative)));
                 var destination = Path.Combine(options.OutputDirectory, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(source, destination, overwrite: true);
+                if (!IsSameFile(source, destination))
+                {
+                    File.Copy(source, destination, overwrite: true);
+                    try { File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source)); } catch { /* best effort */ }
+                }
+            }
+            if (!options.Publish)
+            {
+                // Remove stale files from older builds without rewriting files whose content is unchanged.
+                foreach (var existing in Directory.EnumerateFiles(options.OutputDirectory, "*", SearchOption.AllDirectories).ToList())
+                {
+                    if (!stagedFiles.Contains(Path.GetFullPath(existing)))
+                    {
+                        try { File.Delete(existing); } catch { /* best effort */ }
+                    }
+                }
+                foreach (var directory in Directory.EnumerateDirectories(options.OutputDirectory, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length).ToList())
+                {
+                    try
+                    {
+                        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+                    }
+                    catch { /* best effort */ }
+                }
             }
             if (!OperatingSystem.IsWindows())
             {
@@ -227,5 +272,13 @@ public static class SdkBuild
             try { if (Directory.Exists(stagedOutput)) Directory.Delete(stagedOutput, recursive: true); } catch { /* best effort */ }
         }
         return true;
+    }
+
+    private static bool IsSameFile(string sourcePath, string destinationPath)
+    {
+        if (!File.Exists(destinationPath)) return false;
+        var source = new FileInfo(sourcePath);
+        var destination = new FileInfo(destinationPath);
+        return source.Length == destination.Length && source.LastWriteTimeUtc == destination.LastWriteTimeUtc;
     }
 }

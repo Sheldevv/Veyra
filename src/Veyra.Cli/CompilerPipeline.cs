@@ -52,6 +52,8 @@ public sealed class PipelineResult
     public int ReusedFiles { get; set; }
     /// <summary>Native runtime assets from restored packages that match the target runtime.</summary>
     public List<string> NativeAssetPaths { get; } = new();
+    /// <summary>Project assets discovered from <c>[assets]</c> in the manifest.</summary>
+    public List<AssetFile> Assets { get; } = new();
 }
 
 /// <summary>Runs the full Veyra compiler pipeline: parse → semantics → IR → C# → Roslyn.</summary>
@@ -101,6 +103,8 @@ public static class CompilerPipeline
             result.Manifest = manifest;
             if (manifest is null) return Fail(result);
             if (!string.IsNullOrWhiteSpace(options.ConfigurationOverride)) manifest.Configuration = options.ConfigurationOverride!;
+            result.Assets.AddRange(AssetManager.Discover(projectDirectory, manifest, diagnostics));
+            if (diagnostics.HasErrors) return Fail(result);
         }
         else if (options.SourceFile is null)
         {
@@ -181,6 +185,8 @@ public static class CompilerPipeline
         if (cacheable)
         {
             cacheFiles = HashProjectFiles(projectDirectory!, files);
+            foreach (var asset in result.Assets)
+                cacheFiles[asset.SourcePath] = CompilationCache.HashFile(asset.SourcePath);
             cacheKey = CompilationCache.ComputeKey(
                 projectDirectory!,
                 manifestPath,
@@ -225,6 +231,7 @@ public static class CompilerPipeline
                             RuntimeAssemblyPath = File.Exists(runtimePath) ? runtimePath : "",
                             ReferencePaths = references,
                             NativeAssetPaths = result.NativeAssetPaths,
+                            EmbeddedAssets = result.Assets.Select(a => new EmbeddedAsset(a.Key, a.SourcePath)).ToList(),
                             EmitExecutable = !manifest!.IsLibrary,
                             Optimization = manifest.IsRelease == true ? OptimizationLevel.Release : OptimizationLevel.Debug,
                         };
@@ -396,6 +403,7 @@ public static class CompilerPipeline
             RuntimeAssemblyPath = File.Exists(runtimePath) ? runtimePath : "",
             ReferencePaths = references,
             NativeAssetPaths = result.NativeAssetPaths,
+            EmbeddedAssets = result.Assets.Select(a => new EmbeddedAsset(a.Key, a.SourcePath)).ToList(),
             EmitExecutable = module.EmitEntryPoint,
             Optimization = manifest?.IsRelease == true ? OptimizationLevel.Release : OptimizationLevel.Debug,
         };

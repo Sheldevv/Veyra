@@ -22,6 +22,11 @@ public sealed class VeyraManifest
     public bool PublishSelfContained { get; set; }
     public Dictionary<string, string> Dependencies { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> PackageSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Asset directories whose contents are copied to the output root and embedded for <c>Assets.load</c>.</summary>
+    public List<string> AssetDirectories { get; set; } = new();
+    /// <summary>Individual asset files copied using their project-relative path and embedded for <c>Assets.load</c>.</summary>
+    public List<string> AssetFiles { get; set; } = new();
+    public bool HasAssets => AssetDirectories.Count > 0 || AssetFiles.Count > 0;
     public int FormatVersion { get; set; } = 1;
 
     public bool IsLibrary => Target.Equals("library", StringComparison.OrdinalIgnoreCase);
@@ -38,6 +43,7 @@ public sealed class VeyraManifest
         "build.target", "build.configuration", "build.sources",
         "dotnet.target_framework",
         "publish.runtime", "publish.self_contained",
+        "assets.directories", "assets.files",
         "compiler.format_version",
     };
 
@@ -69,6 +75,15 @@ public sealed class VeyraManifest
             if (!string.IsNullOrWhiteSpace(PublishRuntime))
                 sb.AppendLine($"runtime = \"{Escape(PublishRuntime!)}\"");
             sb.AppendLine($"self_contained = {(PublishSelfContained ? "true" : "false")}");
+        }
+        if (HasAssets)
+        {
+            sb.AppendLine();
+            sb.AppendLine("[assets]");
+            if (AssetDirectories.Count > 0)
+                sb.AppendLine($"directories = [{string.Join(", ", AssetDirectories.Select(s => $"\"{Escape(s)}\""))}]");
+            if (AssetFiles.Count > 0)
+                sb.AppendLine($"files = [{string.Join(", ", AssetFiles.Select(s => $"\"{Escape(s)}\""))}]");
         }
         sb.AppendLine();
         sb.AppendLine("[compiler]");
@@ -229,6 +244,35 @@ public sealed class VeyraManifest
         if (runtime is not null) manifest.PublishRuntime = runtime;
         var selfContained = GetBool("publish", "self_contained");
         if (selfContained is not null) manifest.PublishSelfContained = selfContained.Value;
+
+        List<string> GetStringList(string table, string key, string code, bool allowEmpty)
+        {
+            var values = new List<string>();
+            var entry = doc.Find(table, key);
+            if (entry is null) return values;
+            if (entry.Value is List<object?> list && list.All(v => v is string) && (allowEmpty || list.Count > 0))
+            {
+                foreach (var value in list)
+                {
+                    var text = ((string)value!).Trim();
+                    if (text.Length == 0)
+                    {
+                        diagnostics.Error(code, $"'{table}.{key}' must not contain empty paths.", entry.Span);
+                        continue;
+                    }
+                    values.Add(text);
+                }
+            }
+            else
+            {
+                var quantity = allowEmpty ? "an array of strings" : "a non-empty array of strings";
+                diagnostics.Error(code, $"'{table}.{key}' must be {quantity}.", entry.Span);
+            }
+            return values;
+        }
+
+        manifest.AssetDirectories = GetStringList("assets", "directories", "VEY5456", allowEmpty: true);
+        manifest.AssetFiles = GetStringList("assets", "files", "VEY5456", allowEmpty: true);
 
         var formatEntry = doc.Find("compiler", "format_version");
         if (formatEntry is not null)

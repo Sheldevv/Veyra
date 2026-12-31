@@ -98,9 +98,25 @@ function resolveDotnet(): string {
     return 'dotnet';
 }
 
+function currentRuntimeIdentifier(): string | undefined {
+    const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : undefined;
+    if (!arch) return undefined;
+    if (process.platform === 'win32') return `win-${arch}`;
+    if (process.platform === 'linux') return `linux-${arch}`;
+    if (process.platform === 'darwin') return `osx-${arch}`;
+    return undefined;
+}
+
 function candidateServerDlls(context: vscode.ExtensionContext): string[] {
     const results: string[] = [];
     const configurations = ['Debug', 'Release'];
+    // Bundled self-contained language server in release VSIX packages.
+    const rid = currentRuntimeIdentifier();
+    const serverExe = process.platform === 'win32' ? 'veyra-lsp.exe' : 'veyra-lsp';
+    if (rid) results.push(path.join(context.extensionPath, 'server', rid, serverExe));
+    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer.dll'));
+    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer'));
+    results.push(path.join(context.extensionPath, 'server', serverExe));
     const addRepoCandidates = (start: string | undefined) => {
         if (!start) return;
         let dir = path.resolve(start);
@@ -119,11 +135,6 @@ function candidateServerDlls(context: vscode.ExtensionContext): string[] {
     addRepoCandidates(context.extensionPath);
     addRepoCandidates(workspaceRoot());
     for (const folder of vscode.workspace.workspaceFolders || []) addRepoCandidates(folder.uri.fsPath);
-    // Bundled server next to the extension (optional deployment layout).
-    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer.dll'));
-    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer'));
-    results.push(path.join(context.extensionPath, 'server', 'veyra-lsp.exe'));
-    results.push(path.join(context.extensionPath, 'server', 'veyra-lsp'));
     return results;
 }
 

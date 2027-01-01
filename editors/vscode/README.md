@@ -107,6 +107,18 @@ build can also find a development checkout automatically.
   restored compile assets from `obj/project.assets.json`, and refreshes automatically after
   manifest, lock, `obj/project.assets.json` or restored package changes; check the **Veyra**
   output channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5406`.
+  The output channel also logs the extension version/path, the selected server path and its
+  SHA-256 hash, workspace root, manifest path, target framework, restore status, reference
+  count, resolved assembly paths (for example `Raylib-cs.dll`), and whether the
+  `Raylib_cs` namespace was discovered in metadata.
+- **Old Veyra 1.1.0 extension still shows the same errors after downloading the updated
+  VSIX** — VS Code keeps an already-installed extension until it is replaced. Uninstall
+  `veyra.veyra-language`, reload VS Code, and install the new VSIX, or run
+  `code --install-extension veyra-language-1.1.0.vsix --force` and reload. The new extension
+  only launches its bundled `server/veyra.dll`; it does not scan parent `Veyra.sln` folders
+  for development binaries. If `veyra.server.path` or `VEYRA_SERVER_PATH` is set, confirm that
+  it points to the intended server, or clear it to use the bundled one. Compare the
+  `[server] bundled ... sha256=` line with the server file you built to verify the update.
 - **Raylib-cs IntelliSense** — use `import Raylib_cs` or `using Raylib_cs` for unqualified
   APIs, or qualify names such as `Raylib.InitWindow(...)` and `Raylib_cs.Color.White`.
   `Color.`, `player.`, `Raylib.` and `Raylib_cs.Raylib.` provide completion after restore.

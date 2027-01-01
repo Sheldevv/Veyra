@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using Veyra.Core;
+using Veyra.Core.Configuration;
+using Veyra.Core.Diagnostics;
 
 namespace Veyra.LanguageServer;
 
@@ -23,6 +25,47 @@ public sealed class LspServer
         _rpc = new JsonRpcConnection(input, output);
         _workspace = new VeyraWorkspace(_log);
         _features = new LanguageFeatures(_workspace);
+        LogStartup(_log);
+    }
+
+    private static void LogStartup(TextWriter log)
+    {
+        var executable = Environment.ProcessPath ?? "<unknown>";
+        var serverAssembly = typeof(LspServer).Assembly;
+        var assembly = serverAssembly.Location;
+        var informational = serverAssembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion ?? "";
+        var assemblyHash = "";
+        try
+        {
+            if (!string.IsNullOrEmpty(assembly) && File.Exists(assembly))
+                assemblyHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(assembly))).ToLowerInvariant();
+        }
+        catch { /* logging must never crash the server */ }
+        var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1));
+        Log(log, $"startup version={Veyra.Cli.Program.Version} executable='{executable}' assembly='{assembly}' assemblySha256='{assemblyHash}' informationalVersion='{informational}' args='{args}' cwd='{Directory.GetCurrentDirectory()}' runtime={Environment.Version}");
+    }
+
+    private static void LogWorkspaceStartup(TextWriter log, VeyraWorkspace workspace, string rootPath)
+    {
+        var projectRoot = workspace.FindProjectRoot(rootPath);
+        var manifestPath = projectRoot is null ? null : Path.Combine(projectRoot, VeyraManifest.FileName);
+        var manifestExists = manifestPath is not null && File.Exists(manifestPath);
+        var targetFramework = "<none>";
+        var manifestErrors = "";
+        if (manifestExists)
+        {
+            var bag = new DiagnosticBag();
+            var manifest = VeyraManifest.Load(manifestPath!, bag);
+            if (manifest is not null) targetFramework = manifest.TargetFramework;
+            var errors = bag.Items.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            if (errors.Count > 0) manifestErrors = " errors='" + string.Join(" | ", errors.Select(e => e.Message)) + "'";
+        }
+        var assetsPath = projectRoot is null ? "<none>" : Veyra.Cli.PackageManager.ProjectAssetsPath(projectRoot);
+        var assetsExists = projectRoot is not null && File.Exists(assetsPath);
+        Log(log, $"workspace root='{rootPath}' project root='{projectRoot ?? "<none>"}' manifest='{manifestPath ?? "<none>"}' found={manifestExists} target framework='{targetFramework}'{manifestErrors}");
+        Log(log, $"nuget assets='{assetsPath}' found={assetsExists}");
     }
 
     public VeyraWorkspace Workspace => _workspace;
@@ -294,11 +337,14 @@ public sealed class LspServer
                     var rootPath = root!.StartsWith("file://", StringComparison.OrdinalIgnoreCase) ? UriToPath(root) : root;
                     _workspace.SetWorkspaceRoot(rootPath);
                     Log(_log, $"initialize root={rootPath}");
+                    LogWorkspaceStartup(_log, _workspace, rootPath);
                 }
                 else
                 {
-                    _workspace.SetWorkspaceRoot(Directory.GetCurrentDirectory());
-                    Log(_log, "initialize root=<current directory>");
+                    var workingDirectory = Directory.GetCurrentDirectory();
+                    _workspace.SetWorkspaceRoot(workingDirectory);
+                    Log(_log, $"initialize root=<current directory> '{workingDirectory}'");
+                    LogWorkspaceStartup(_log, _workspace, workingDirectory);
                 }
                 return new
                 {

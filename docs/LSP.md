@@ -101,10 +101,18 @@ vim.lsp.start({
   `[veyra-lsp]` and any `error VEY5010` message.
 - If completions for packages are missing, ensure the project has a `veyra.toml` and run
   `veyra restore` (or let the server restore once); check published diagnostics for `VEY54xx`
-  and stderr for `[veyra-lsp] project ... package reference(s)` lines. Confirm the package
-  source is reachable or present under `NUGET_PACKAGES`/`~/.nuget/packages`, and check the
-  target framework has a compatible `ref/` or `lib/` asset. Restored assets refresh
-  automatically after `veyra restore`, manifest edits or lock changes.
+  and stderr for `[veyra-lsp]` lines. Startup logs report the server version, executable,
+  assembly hash/path, workspace/project root, manifest path, target framework, restore status,
+  `obj/project.assets.json` path, resolved reference count, resolved assembly names/paths
+  (for example `Raylib-cs.dll`), and whether the `Raylib_cs` namespace was discovered in
+  metadata. The VS Code extension's output channel also logs the extension version/path and
+  the selected/bundled server SHA-256. Confirm the package source is reachable or present
+  under `NUGET_PACKAGES`/`~/.nuget/packages`, and check the target framework has a compatible
+  `ref/` or `lib/` asset. Restored assets refresh automatically after `veyra restore`,
+  manifest edits, `obj/project.assets.json` changes or lock changes. The VS Code extension
+  launches only its bundled `server/veyra.dll` unless `veyra.server.path` or
+  `VEYRA_SERVER_PATH` is explicitly set; it no longer scans for stale `Veyra.sln` build
+  output beside the workspace.
 
 ## Validation scope
 

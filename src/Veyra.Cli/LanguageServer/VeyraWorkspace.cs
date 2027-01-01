@@ -107,6 +107,11 @@ public sealed class VeyraWorkspace
         get { lock (_gate) return _activePath; }
     }
 
+    public string? WorkspaceRoot
+    {
+        get { lock (_gate) return _workspaceRoot; }
+    }
+
     public void Open(string uri, string path, string text, int version)
     {
         lock (_gate)
@@ -243,6 +248,7 @@ public sealed class VeyraWorkspace
             var manifestBag = new DiagnosticBag();
             var dependencyReferences = new List<string>();
             var dependencyFingerprint = "";
+            DependencyResolution? dependencyResolution = null;
             if (projectDirectory is not null)
             {
                 var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
@@ -252,16 +258,10 @@ public sealed class VeyraWorkspace
                     try
                     {
                         var resolution = PackageManager.ResolveForProject(projectDirectory, manifest);
+                        dependencyResolution = resolution;
                         dependencyReferences.AddRange(resolution.References);
                         dependencyFingerprint = resolution.Fingerprint;
                         manifestBag.AddRange(resolution.Diagnostics);
-                        if (!string.Equals(_lastDependencyLogKey, dependencyFingerprint, StringComparison.Ordinal))
-                        {
-                            _lastDependencyLogKey = dependencyFingerprint;
-                            var errors = resolution.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-                            _log.WriteLine($"[veyra-lsp] project '{projectDirectory}': {dependencyReferences.Count} package reference(s)" +
-                                (errors.Count > 0 ? $", {errors.Count} dependency error(s): {string.Join(" | ", errors.Select(e => e.Message))}" : ""));
-                        }
                     }
                     catch (Exception ex)
                     {
@@ -269,6 +269,15 @@ public sealed class VeyraWorkspace
                         _log.WriteLine($"[veyra-lsp] dependency resolution failed for '{projectDirectory}': {ex.Message}");
                     }
                 }
+            }
+            var manifestStamp = projectDirectory is null ? "" : GetManifestStamp(Path.Combine(projectDirectory, VeyraManifest.FileName));
+            var dependencyLogKey = $"{projectDirectory ?? "<none>"}|{manifest?.TargetFramework ?? ""}|{manifest?.Dependencies.Count ?? -1}|{dependencyFingerprint}|{manifestStamp}";
+            var logDependencyState = false;
+            if (!string.Equals(_lastDependencyLogKey, dependencyLogKey, StringComparison.Ordinal))
+            {
+                _lastDependencyLogKey = dependencyLogKey;
+                logDependencyState = true;
+                LogProjectDependencyState(projectDirectory, manifest, dependencyResolution, dependencyReferences);
             }
             var profileName = manifest?.Profile ?? "Default";
             var registry = new ProfileRegistry(projectDirectory);
@@ -424,6 +433,26 @@ public sealed class VeyraWorkspace
                 _log.WriteLine($"[veyra-lsp] semantic analysis failed: {ex}");
             }
 
+            if (logDependencyState)
+            {
+                if (model?.Metadata is { } metadata)
+                {
+                    var metadataNamespaces = metadata.GetAllNamespaces();
+                    var raylibNamespace = metadataNamespaces.Contains("Raylib_cs", StringComparer.Ordinal);
+                    var nonSystem = metadataNamespaces
+                        .Where(n => !n.Equals("System", StringComparison.Ordinal) &&
+                                    !n.StartsWith("System.", StringComparison.Ordinal) &&
+                                    !n.StartsWith("FxResources", StringComparison.Ordinal))
+                        .Take(40)
+                        .ToList();
+                    _log.WriteLine($"[veyra-lsp] metadata namespaces: {metadataNamespaces.Count}; Raylib_cs discovered: {(raylibNamespace ? "yes" : "no")}; non-System: {(nonSystem.Count == 0 ? "<none>" : string.Join(", ", nonSystem))}");
+                }
+                else
+                {
+                    _log.WriteLine("[veyra-lsp] metadata resolver: unavailable");
+                }
+            }
+
             var namespaces = new HashSet<string>(StringComparer.Ordinal);
             CollectNamespaces(combined.Declarations, namespaces);
             var imported = new HashSet<string>(StringComparer.Ordinal);
@@ -455,6 +484,70 @@ public sealed class VeyraWorkspace
             _snapshots[key] = snapshot;
             return snapshot;
         }
+    }
+
+    private static string GetManifestStamp(string manifestPath)
+    {
+        if (!File.Exists(manifestPath)) return "missing";
+        var info = new FileInfo(manifestPath);
+        return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+    }
+
+    private void LogProjectDependencyState(
+        string? projectDirectory,
+        VeyraManifest? manifest,
+        DependencyResolution? resolution,
+        IReadOnlyList<string> references)
+    {
+        if (projectDirectory is null)
+        {
+            _log.WriteLine($"[veyra-lsp] project root: <not found> (workspace root='{_workspaceRoot ?? "<none>"}' open files={_open.Count})");
+            return;
+        }
+        var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
+        _log.WriteLine($"[veyra-lsp] project root: {projectDirectory}");
+        _log.WriteLine($"[veyra-lsp] manifest: {manifestPath} ({(File.Exists(manifestPath) ? "found" : "missing")})");
+        if (manifest is null)
+        {
+            _log.WriteLine("[veyra-lsp] manifest load: failed or manifest is missing");
+            return;
+        }
+        _log.WriteLine($"[veyra-lsp] target framework: {manifest.TargetFramework}");
+        var dependencyList = manifest.Dependencies.Count == 0
+            ? "<none>"
+            : string.Join(", ", manifest.Dependencies.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase).Select(d => $"{d.Key}@{d.Value}"));
+        _log.WriteLine($"[veyra-lsp] declared dependencies: {dependencyList}");
+        var assetsPath = PackageManager.ProjectAssetsPath(projectDirectory);
+        var lockPath = Path.Combine(projectDirectory, PackageManager.LockFileName);
+        _log.WriteLine($"[veyra-lsp] nuget assets: {assetsPath} ({(File.Exists(assetsPath) ? "found" : "missing")})");
+        _log.WriteLine($"[veyra-lsp] lock file: {lockPath} ({(File.Exists(lockPath) ? "found" : "missing")})");
+        if (manifest.Dependencies.Count == 0)
+        {
+            _log.WriteLine("[veyra-lsp] restore status: not required (no declared dependencies)");
+        }
+        else if (resolution is null)
+        {
+            _log.WriteLine("[veyra-lsp] restore status: failed (dependency resolution did not run)");
+        }
+        else
+        {
+            var errors = resolution.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            _log.WriteLine($"[veyra-lsp] restore status: {(resolution.HasErrors ? "failed" : "ok")}" +
+                (errors.Count > 0 ? $"; errors: {string.Join(" | ", errors.Select(e => $"{e.Code}: {e.Message}"))}" : ""));
+        }
+        _log.WriteLine($"[veyra-lsp] resolved project references: {references.Count}");
+        foreach (var reference in references)
+        {
+            var fileName = Path.GetFileName(reference);
+            _log.WriteLine($"[veyra-lsp] resolved assembly: {fileName} -> {reference} ({(File.Exists(reference) ? "exists" : "missing")})");
+        }
+        var raylibAssembly = references.FirstOrDefault(r =>
+        {
+            var name = Path.GetFileName(r);
+            return name.Equals("Raylib_cs.dll", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Raylib-cs.dll", StringComparison.OrdinalIgnoreCase);
+        });
+        _log.WriteLine($"[veyra-lsp] Raylib_cs.dll discovered: {(raylibAssembly is null ? "no" : $"yes -> {raylibAssembly}")}");
     }
 
     private static void CollectNamespaces(IEnumerable<Declaration> declarations, HashSet<string> namespaces)

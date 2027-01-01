@@ -765,11 +765,18 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
   prefix. After fixing the source, run `veyra restore` or let the next request retry.
 - **NuGet completion is missing in the editor (`Raylib_cs`, `Color.`, etc.)** — verify
   `veyra.toml` declares the dependency and `veyra restore` succeeds; check the `Veyra` output
-  channel for `[veyra-lsp]` dependency log lines. The server restores unrestored projects once
-  and observes `veyra.lock.json`, `obj/project.assets.json` and package changes automatically,
-  including external NuGet restores and `veyra restore` runs. For explicit imports use
-  `import Raylib_cs` or `using Raylib_cs`; fully qualified names such as
-  `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too.
+  channel for `[veyra-lsp]` dependency log lines (startup version/executable/assembly hash,
+  workspace root, manifest, target framework, restore status, resolved assembly names and
+  paths, `obj/project.assets.json`, and Raylib/namespace discovery). The server restores
+  unrestored projects once and observes `veyra.lock.json`, `obj/project.assets.json` and
+  package changes automatically, including external NuGet restores and `veyra restore` runs.
+  For explicit imports use `import Raylib_cs` or `using Raylib_cs`; fully qualified names such
+  as `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too. After installing an
+  updated 1.1.0 VSIX over an existing 1.1.0 installation, reload the extension window; if the
+  same diagnostics remain, uninstall/reinstall the extension or run
+  `code --install-extension veyra-language-1.1.0.vsix --force`, clear a stale
+  `veyra.server.path`/`VEYRA_SERVER_PATH`, and compare the logged bundled server hash. The
+  extension now ignores implicit development build output beside the workspace.
 - **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
   contents to the output root, files keep project-relative paths. Do not list source files or
   `src/` as assets.

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as cp from 'child_process';
+import * as crypto from 'crypto';
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
@@ -19,6 +20,7 @@ interface ResolvedCommand {
     command: string;
     args: string[];
     description: string;
+    source?: string;
 }
 
 export interface DotnetRuntime {
@@ -214,31 +216,6 @@ function candidateServerPaths(context: vscode.ExtensionContext): string[] {
     return results;
 }
 
-function candidateRepoServerDlls(context: vscode.ExtensionContext): string[] {
-    const results: string[] = [];
-    const configurations = ['Release', 'Debug'];
-    const addRepoCandidates = (start: string | undefined) => {
-        if (!start) return;
-        let dir = path.resolve(start);
-        for (let depth = 0; depth < 6; depth++) {
-            if (fs.existsSync(path.join(dir, 'Veyra.sln'))) {
-                for (const configuration of configurations) {
-                    results.push(path.join(dir, 'src', 'Veyra.LanguageServer', 'bin', configuration, 'net10.0', 'Veyra.LanguageServer.dll'));
-                    results.push(path.join(dir, 'src', 'Veyra.Cli', 'bin', configuration, 'net10.0', 'veyra.dll'));
-                }
-                break;
-            }
-            const parent = path.dirname(dir);
-            if (parent === dir) break;
-            dir = parent;
-        }
-    };
-    addRepoCandidates(context.extensionPath);
-    addRepoCandidates(workspaceRoot());
-    for (const folder of vscode.workspace.workspaceFolders || []) addRepoCandidates(folder.uri.fsPath);
-    return results;
-}
-
 function commandForServerPath(serverPath: string, runtime: DotnetRuntime): ResolvedCommand | undefined {
     if (!serverPath.toLowerCase().endsWith('.dll')) {
         return { command: serverPath, args: ['--stdio'], description: serverPath };
@@ -263,23 +240,27 @@ export function resolveServer(context: vscode.ExtensionContext): ServerResolutio
             const runtime = resolveDotnetRuntime();
             if (!runtime.host) return { error: runtime.error };
             const command = commandForServerPath(configured, runtime);
-            return command ? { command } : { error: runtime.error ?? `Could not launch language server: ${configured}` };
+            return command ? { command: { ...command, source: `configured (veyra.server.path/VEYRA_SERVER_PATH): ${configured}` } } : { error: runtime.error ?? `Could not launch language server: ${configured}` };
         }
-        return { command: { command: configured, args: ['--stdio'], description: configured } };
+        return { command: { command: configured, args: ['--stdio'], description: configured, source: `configured (veyra.server.path/VEYRA_SERVER_PATH): ${configured}` } };
     }
 
-    for (const candidate of [...candidateServerPaths(context), ...candidateRepoServerDlls(context)]) {
+    // Only launch the server bundled with this installed extension. Do not scan the workspace
+    // or parent folders for Veyra.sln build output: stale development binaries could silently
+    // override the packaged server. A custom server must be selected explicitly via
+    // veyra.server.path or VEYRA_SERVER_PATH.
+    for (const candidate of candidateServerPaths(context)) {
         if (!fs.existsSync(candidate)) continue;
         if (candidate.toLowerCase().endsWith('.dll')) {
             const runtime = resolveDotnetRuntime();
             if (!runtime.host) return { error: runtime.error };
             const command = commandForServerPath(candidate, runtime);
-            return command ? { command } : { error: runtime.error ?? `Could not launch language server: ${candidate}` };
+            return command ? { command: { ...command, source: `bundled: ${candidate}` } } : { error: runtime.error ?? `Could not launch language server: ${candidate}` };
         }
-        return { command: { command: candidate, args: ['--stdio'], description: candidate } };
+        return { command: { command: candidate, args: ['--stdio'], description: candidate, source: `bundled: ${candidate}` } };
     }
 
-    return { error: 'Veyra language server not found. Reinstall the Veyra VS Code extension, or build it with "dotnet build src/Veyra.LanguageServer/Veyra.LanguageServer.csproj", or set "veyra.server.path".' };
+    return { error: 'Veyra language server not found. Reinstall the Veyra VS Code extension, or set "veyra.server.path" explicitly to a language server DLL/executable.' };
 }
 
 function resolveCli(context: vscode.ExtensionContext): ResolvedCommand {
@@ -335,6 +316,27 @@ async function showServerError(message: string): Promise<void> {
     }
 }
 
+function fileSha256(filePath: string): string | undefined {
+    try {
+        if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return undefined;
+        return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    } catch {
+        return undefined;
+    }
+}
+
+function extensionVersion(context: vscode.ExtensionContext): string {
+    try {
+        const packaged = (context.extension as unknown as { packageJSON?: { version?: string } } | undefined)?.packageJSON?.version;
+        if (packaged) return packaged;
+        const packagePath = path.join(context.extensionPath, 'package.json');
+        if (fs.existsSync(packagePath)) return JSON.parse(fs.readFileSync(packagePath, 'utf8')).version || 'unknown';
+    } catch {
+        // fall through
+    }
+    return 'unknown';
+}
+
 async function startLanguageServer(context: vscode.ExtensionContext): Promise<boolean> {
     const resolution = resolveServer(context);
     if (!resolution.command) {
@@ -342,6 +344,14 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<bo
         return false;
     }
     const server = resolution.command;
+    outputChannel.appendLine(`[server] extension: veyra-language@${extensionVersion(context)} path=${context.extensionPath}`);
+    outputChannel.appendLine(`[server] selected: ${server.description} (${server.source ?? 'unknown source'})`);
+    const selectedFile = server.args.find((arg) => /\.(dll|exe)$/i.test(arg)) ?? server.command;
+    const selectedHash = fileSha256(selectedFile);
+    if (selectedHash) outputChannel.appendLine(`[server] file: ${selectedFile} sha256=${selectedHash}`);
+    const bundledServer = path.join(context.extensionPath, 'server', 'veyra.dll');
+    const bundledHash = fileSha256(bundledServer);
+    if (bundledHash) outputChannel.appendLine(`[server] bundled: ${bundledServer} sha256=${bundledHash}`);
     outputChannel.appendLine(`[server] starting: ${server.description}`);
     const serverOptions: ServerOptions = {
         command: server.command,
@@ -360,6 +370,7 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<bo
                 vscode.workspace.createFileSystemWatcher('**/*.vey'),
                 vscode.workspace.createFileSystemWatcher('**/veyra.toml'),
                 vscode.workspace.createFileSystemWatcher('**/veyra.lock.json'),
+                vscode.workspace.createFileSystemWatcher('**/obj/project.assets.json'),
             ],
         },
     };

@@ -215,6 +215,9 @@ public static class PackageManager
         return resolution;
     }
 
+    public static string ProjectAssetsPath(string projectDirectory)
+        => GetProjectAssetsPath(NormalizeDirectory(projectDirectory));
+
     private static string GetProjectAssetsPath(string projectDirectory)
         => Path.Combine(projectDirectory, "obj", "project.assets.json");
 

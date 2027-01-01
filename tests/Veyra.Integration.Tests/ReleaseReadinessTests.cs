@@ -708,6 +708,14 @@ public class ReleaseReadinessTests
         Assert.Contains("REQUIRED_DOTNET_MAJOR", extension);
         Assert.Contains("veyra.dotnet.path", extension);
         Assert.Contains("fileEvents", extension);
+        Assert.Contains("obj/project.assets.json", extension);
+        Assert.Contains("extensionVersion", extension);
+        Assert.Contains("selectedFile", extension);
+        Assert.DoesNotContain("candidateRepoServerDlls", extension);
+        Assert.DoesNotContain("addRepoCandidates", extension);
+        Assert.Contains("LogStartup", lspServer);
+        Assert.Contains("LogWorkspaceStartup", lspServer);
+        Assert.Contains("Raylib_cs.dll discovered", lspServer + extension + File.ReadAllText(Path.Combine(root, "src", "Veyra.Cli", "LanguageServer", "VeyraWorkspace.cs")));
         var ignore = File.ReadAllText(Path.Combine(root, "editors", "vscode", ".vscodeignore"));
         var ignoreLines = ignore.Replace("\r\n", "\n").Split('\n').Select(line => line.Trim()).ToArray();
         Assert.DoesNotContain("out/**", ignoreLines);

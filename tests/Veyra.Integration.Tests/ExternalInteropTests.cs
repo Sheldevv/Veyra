@@ -660,7 +660,8 @@ public class ExternalInteropTests
             var nativeName = OperatingSystem.IsWindows() ? "raylib.dll" : OperatingSystem.IsMacOS() ? "libraylib.dylib" : "libraylib.so";
             Assert.True(File.Exists(Path.Combine(buildDirectory, nativeName)), $"Native library {nativeName} was not copied from project.assets.json.");
 
-            var workspace = new VeyraWorkspace();
+            var serverLog = new StringWriter();
+            var workspace = new VeyraWorkspace(serverLog);
             workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
             var features = new LanguageFeatures(workspace);
             var diagnostics = features.DiagnosticsFor(path);
@@ -671,6 +672,14 @@ public class ExternalInteropTests
             var snapshot = workspace.GetSnapshot(path);
             Assert.DoesNotContain(snapshot.ConfigurationDiagnostics, d => d.Severity == Veyra.Core.Diagnostics.DiagnosticSeverity.Error);
             Assert.Contains(snapshot.DependencyReferences, r => r.EndsWith("Raylib-cs.dll", StringComparison.Ordinal));
+            var logText = serverLog.ToString();
+            Assert.Contains("target framework: net10.0", logText);
+            Assert.Contains("restore status: ok", logText);
+            Assert.Contains("resolved project references: 1", logText);
+            Assert.Contains("resolved assembly: Raylib-cs.dll", logText);
+            Assert.Contains("nuget assets: " + Path.Combine(project, "obj", "project.assets.json") + " (found)", logText);
+            Assert.Contains("Raylib_cs.dll discovered: yes", logText);
+            Assert.Contains("Raylib_cs discovered: yes", logText);
 
             int Offset(string value, string needle, int extra = 0)
             {

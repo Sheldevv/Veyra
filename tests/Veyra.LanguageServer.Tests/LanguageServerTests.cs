@@ -495,6 +495,8 @@ public class LanguageServerTests
         private readonly object _lock = new();
         private int _nextId;
         public readonly List<JsonObject> Notifications = new();
+        private readonly StringBuilder _stderr = new();
+        public string StderrText { get { lock (_stderr) return _stderr.ToString(); } }
 
         public RpcClient(string serverDll, params string[] arguments)
         {
@@ -511,7 +513,17 @@ public class LanguageServerTests
             else foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
             _process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the language server.");
             _stream = _process.StandardOutput.BaseStream;
-            _ = Task.Run(() => { try { _process.StandardError.ReadToEnd(); } catch { } });
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    while (_process.StandardError.ReadLine() is { } line)
+                    {
+                        lock (_stderr) _stderr.AppendLine(line);
+                    }
+                }
+                catch { }
+            });
         }
 
         public void SendRaw(string payload)
@@ -865,6 +877,15 @@ public class LanguageServerTests
             var diagnostics = client.WaitForNotification("textDocument/publishDiagnostics", "main.vey");
             Assert.NotNull(diagnostics);
             Assert.Empty(diagnostics!["params"]!["diagnostics"]!.AsArray());
+            var stderr = client.StderrText;
+            Assert.Contains("[veyra-lsp] startup version=" + Veyra.Cli.Program.Version, stderr);
+            Assert.Contains("executable=", stderr);
+            Assert.Contains("workspace root='" + root + "'", stderr);
+            Assert.Contains("manifest='" + Path.Combine(root, "veyra.toml") + "' found=True", stderr);
+            Assert.Contains("target framework='net10.0'", stderr);
+            Assert.Contains("restore status: not required", stderr);
+            Assert.Contains("resolved project references: 0", stderr);
+            Assert.Contains("nuget assets='" + Path.Combine(root, "obj", "project.assets.json") + "'", stderr);
 
             // Completion integrates using directives: namespace and standard module suggestions.
             var completion = client.Request("textDocument/completion", new JsonObject

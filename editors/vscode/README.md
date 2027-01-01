@@ -107,7 +107,9 @@ build can also find a development checkout automatically.
   restored compile assets from `obj/project.assets.json`, and refreshes automatically after
   manifest, lock, `obj/project.assets.json` or restored package changes; check the **Veyra**
   output channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5406`.
-  The output channel also logs the extension version/path, the selected server path and its
+  The extension enables automatic suggestions for Veyra files, so completion opens while you
+  type identifiers and after `.`/`:` trigger characters; Tab and Enter accept the selected
+  item. The output channel also logs the extension version/path, the selected server path and its
   SHA-256 hash, workspace root, manifest/lock/assets paths, target framework, package folders,
   restore status/reference source, reference count, resolved assembly paths (for example
   `Raylib-cs.dll`), which assemblies were loaded into the metadata resolver, namespaces

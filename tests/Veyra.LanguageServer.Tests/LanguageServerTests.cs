@@ -651,6 +651,17 @@ public class LanguageServerTests
         }
     }
 
+    private static string LocateRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Veyra.sln"))) return directory.FullName;
+            directory = directory.Parent;
+        }
+        throw new DirectoryNotFoundException("Repository root (Veyra.sln) was not found.");
+    }
+
     private static string LocateCliDll()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -703,10 +714,20 @@ public class LanguageServerTests
             var capabilities = init["result"]!["capabilities"]!.AsObject();
             Assert.True(capabilities.ContainsKey("hoverProvider"));
             Assert.True(capabilities.ContainsKey("completionProvider"));
+            var completionCapability = capabilities["completionProvider"]!.AsObject();
+            var completionTriggers = completionCapability["triggerCharacters"]!.AsArray()
+                .Select(t => t!.GetValue<string>()).ToList();
+            Assert.Contains(".", completionTriggers);
+            Assert.Contains(":", completionTriggers);
             Assert.True(capabilities.ContainsKey("definitionProvider"));
             Assert.True(capabilities.ContainsKey("referencesProvider"));
             Assert.True(capabilities.ContainsKey("renameProvider"));
             Assert.True(capabilities.ContainsKey("signatureHelpProvider"));
+            var signatureCapability = capabilities["signatureHelpProvider"]!.AsObject();
+            var signatureTriggers = signatureCapability["triggerCharacters"]!.AsArray()
+                .Select(t => t!.GetValue<string>()).ToList();
+            Assert.Contains("(", signatureTriggers);
+            Assert.Contains(",", signatureTriggers);
             Assert.True(capabilities.ContainsKey("documentSymbolProvider"));
             Assert.True(capabilities.ContainsKey("documentFormattingProvider"));
             Assert.True(capabilities.ContainsKey("semanticTokensProvider"));
@@ -1203,6 +1224,26 @@ public class LanguageServerTests
             "[packages]\nlocal = \"" + sourceDirectory.Replace("\\", "\\\\") + "\"\n";
         File.WriteAllText(Path.Combine(project, "veyra.toml"), manifest);
         return manifest;
+    }
+
+    [Fact]
+    public void VscodeManifestEnablesAutomaticCompletionForVeyraDocuments()
+    {
+        var root = LocateRepoRoot();
+        var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "editors", "vscode", "package.json")))!.AsObject();
+        var contributes = manifest["contributes"]!.AsObject();
+        var language = contributes["languages"]!.AsArray()
+            .First(l => l!["id"]!.GetValue<string>() == "veyra")!.AsObject();
+        Assert.Contains(".vey", language["extensions"]!.AsArray().Select(e => e!.GetValue<string>()));
+        var defaults = contributes["configurationDefaults"]!.AsObject()["[veyra]"]!.AsObject();
+        var quickSuggestions = defaults["editor.quickSuggestions"]!.AsObject();
+        Assert.Equal("on", quickSuggestions["other"]!.GetValue<string>());
+        Assert.Equal("off", quickSuggestions["comments"]!.GetValue<string>());
+        Assert.Equal("off", quickSuggestions["strings"]!.GetValue<string>());
+        Assert.True(defaults["editor.suggestOnTriggerCharacters"]!.GetValue<bool>());
+
+        var languageConfig = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "editors", "vscode", "language-configuration.json")))!.AsObject();
+        Assert.Equal("[A-Za-z_][A-Za-z0-9_]*", languageConfig["wordPattern"]!.GetValue<string>());
     }
 
     [Fact]

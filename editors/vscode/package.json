@@ -47,6 +47,16 @@
         "path": "./snippets/veyra.json"
       }
     ],
+    "configurationDefaults": {
+      "[veyra]": {
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "off"
+        },
+        "editor.suggestOnTriggerCharacters": true
+      }
+    },
     "configuration": {
       "title": "Veyra",
       "properties": {

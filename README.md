@@ -24,6 +24,11 @@ Built with Veyra.
   stdin/stdout from any editor and project directory. Stdout carries protocol messages only;
   logs and diagnostics are sent as LSP notifications (logs to stderr). See
   [docs/LSP.md](docs/LSP.md).
+- **Dependency-aware IntelliSense:** the language server resolves NuGet packages from
+  `veyra.toml` through the same restore and metadata pipeline as the compiler, including
+  transitive dependencies, target-framework/runtime asset selection and the NuGet global
+  package cache. Completion, hover, signature help and diagnostics refresh after
+  `veyra restore`, manifest edits and package asset changes without reopening files.
 - **Zed support:** official extension source in [`editors/zed`](editors/zed) with a
   Tree-sitter grammar, highlighting, outline, brackets, indentation, folding and automatic
   `veyra lsp` startup. See [docs/ZED.md](docs/ZED.md).
@@ -461,9 +466,15 @@ macOS, including when the executable is moved away from the project directory.
 
 Dependencies are restored from sources in `[packages]` (local directories or the NuGet v3
 flat-container API, default `https://api.nuget.org/v3-flatcontainer/`), extracted under
-`packages/<id>/<version>/`, pinned in `veyra.lock.json` (resolved version, SHA-256 for
-downloaded `.nupkg` files, assembly paths and native asset paths), and referenced during
-compilation.
+`packages/<id>/<version>/`, pinned in `veyra.lock.json` (resolved target framework, direct
+constraints, resolved version, SHA-256 for downloaded `.nupkg` files, assembly paths and
+native asset paths), and referenced during compilation and language-server analysis. Restore
+follows transitive dependencies from `.nuspec` dependency groups compatible with
+`[dotnet] target_framework`, selects compile assets from `ref/` or `lib/` plus
+runtime-specific managed assets under `runtimes/<rid>/lib/`, and falls back to the NuGet
+global package cache (`NUGET_PACKAGES` or `~/.nuget/packages`) when a source is offline.
+The LSP uses this same pipeline: opening a project restores missing packages, and snapshots
+refresh when `veyra.toml`, `veyra.lock.json` or restored package files change.
 
 ```bash
 veyra add Raylib-cs               # add latest compatible version and restore
@@ -642,7 +653,10 @@ associations and indentation), `.vscode/tasks.json` (build, run, check and forma
 
 The extension provides syntax highlighting, snippets, live diagnostics, completion, hover, go
 to definition, find references, rename, signature help, document symbols, formatting and
-semantic tokens. Release packages share one framework-dependent language server
+semantic tokens. The bundled language server resolves `veyra.toml` package dependencies
+(including Raylib-cs and arbitrary NuGet packages, transitive packages and fully qualified
+or `import`/`using` namespaces) automatically; after a restore or manifest edit, IntelliSense
+refreshes without reopening the editor. Release packages share one framework-dependent language server
 (`server/veyra.dll`, launched as `dotnet server/veyra.dll lsp --stdio`) across Windows, Linux
 and macOS on x64 and ARM64, so no development checkout is required. Editor features need the
 .NET 10 runtime (or newer); the extension detects it automatically, shows an actionable error
@@ -740,7 +754,16 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
 - **`The .NET SDK was not found` / `Cannot run dotnet build`** — install .NET SDK 10.0, set
   `DOTNET_ROOT`, or run `veyra dotnet install`. `veyra dotnet info` shows the selected host.
 - **Package restore fails (`VEY5401`/`VEY5402`)** — check the package name/version, the
-  `[packages]` sources, network access, or run `veyra restore` for details.
+  `[packages]` sources, network access, or run `veyra restore` for details. The LSP also
+  reports missing package references (`VEY5403`) and failed restores (`VEY5405`) as
+  configuration diagnostics and logs dependency counts/errors to stderr with the `[veyra-lsp]`
+  prefix. After fixing the source, run `veyra restore` or let the next request retry.
+- **NuGet completion is missing in the editor (`Raylib_cs`, `Color.`, etc.)** — verify
+  `veyra.toml` declares the dependency and `veyra restore` succeeds; check the `Veyra` output
+  channel for `[veyra-lsp]` dependency log lines. The server restores unrestored projects once
+  and observes `veyra.lock.json`/package changes automatically, including external
+  `veyra restore` runs. For explicit imports use `import Raylib_cs` or `using Raylib_cs`;
+  fully qualified names such as `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too.
 - **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
   contents to the output root, files keep project-relative paths. Do not list source files or
   `src/` as assets.
@@ -759,7 +782,9 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
 - **VS Code extension cannot find the language server or .NET 10 runtime** — install the
   release `.vsix` and the .NET 10 runtime (or newer), or set `veyra.server.path` and
   `veyra.dotnet.path`; check the **Veyra** output channel. The extension reports the detected
-  runtime and never falls back to an incompatible server.
+  runtime and never falls back to an incompatible server. The extension watches
+  `veyra.toml`, `veyra.lock.json` and `.vey` files, so dependency edits and restores trigger
+  a fresh language-server snapshot.
 - **`veyra format --check` fails** — run `veyra format` to rewrite files, then recheck.
 
 ## Repository layout

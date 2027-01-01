@@ -117,6 +117,9 @@ internal sealed class FileXmlDocumentationProvider : DocumentationProvider
 /// <summary>Resolves .NET types and members from metadata using Roslyn.</summary>
 public sealed class DotNetMetadataResolver
 {
+    private static readonly object CompilationCacheGate = new();
+    private static readonly Dictionary<string, CSharpCompilation> CompilationCache = new(StringComparer.Ordinal);
+
     private readonly CSharpCompilation _compilation;
     private readonly Dictionary<string, ExternalTypeInfo?> _typeCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<ExternalTypeInfo>> _typeCandidatesCache = new(StringComparer.Ordinal);
@@ -138,8 +141,40 @@ public sealed class DotNetMetadataResolver
         if (!string.IsNullOrWhiteSpace(runtimeAssemblyPath) && File.Exists(runtimeAssemblyPath))
             paths.Add(Path.GetFullPath(runtimeAssemblyPath!));
 
+        var orderedPaths = paths.OrderBy(p => p, StringComparer.Ordinal).ToList();
+        var cacheKeyBuilder = new StringBuilder();
+        foreach (var path in orderedPaths)
+        {
+            cacheKeyBuilder.Append(path).Append('|');
+            try
+            {
+                var info = new FileInfo(path);
+                cacheKeyBuilder.Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks);
+                var xmlPath = Path.ChangeExtension(path, ".xml");
+                if (File.Exists(xmlPath))
+                {
+                    var xmlInfo = new FileInfo(xmlPath);
+                    cacheKeyBuilder.Append(':').Append(xmlInfo.Length).Append(':').Append(xmlInfo.LastWriteTimeUtc.Ticks);
+                }
+            }
+            catch
+            {
+                cacheKeyBuilder.Append("missing");
+            }
+            cacheKeyBuilder.Append('\n');
+        }
+        var cacheKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(cacheKeyBuilder.ToString())));
+        lock (CompilationCacheGate)
+        {
+            if (CompilationCache.TryGetValue(cacheKey, out var cachedCompilation))
+            {
+                _compilation = cachedCompilation;
+                return;
+            }
+        }
+
         var references = new List<MetadataReference>();
-        foreach (var path in paths)
+        foreach (var path in orderedPaths)
         {
             try
             {
@@ -158,11 +193,17 @@ public sealed class DotNetMetadataResolver
             }
         }
 
-        _compilation = CSharpCompilation.Create(
+        var compilation = CSharpCompilation.Create(
             "VeyraMetadataContext",
             Array.Empty<SyntaxTree>(),
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        lock (CompilationCacheGate)
+        {
+            if (CompilationCache.Count >= 8) CompilationCache.Clear();
+            CompilationCache[cacheKey] = compilation;
+        }
+        _compilation = compilation;
     }
 
     public CSharpCompilation Compilation => _compilation;

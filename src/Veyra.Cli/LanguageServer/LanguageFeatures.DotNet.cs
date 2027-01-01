@@ -208,7 +208,10 @@ public sealed partial class LanguageFeatures
                 AddExternalTypeItem(items, type);
         }
 
-        foreach (var ns in model.UsingDotNetNamespaces.Distinct(StringComparer.Ordinal))
+        var staticNamespaces = new List<string>();
+        staticNamespaces.AddRange(model.UsingDotNetNamespaces);
+        staticNamespaces.AddRange(model.DotNetNamespaces);
+        foreach (var ns in staticNamespaces.Distinct(StringComparer.Ordinal))
         {
             foreach (var type in resolver.FindTypesInNamespace(ns))
             {

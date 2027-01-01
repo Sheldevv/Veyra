@@ -44,6 +44,8 @@ public sealed class AnalysisSnapshot
     public CompilationUnit Unit { get; init; } = null!;
     public SemanticModel? Model { get; init; }
     public IReadOnlyList<Diagnostic> Diagnostics { get; init; } = Array.Empty<Diagnostic>();
+    public IReadOnlyList<string> DependencyReferences { get; init; } = Array.Empty<string>();
+    public string DependencyFingerprint { get; init; } = "";
     public LanguageProfile Profile { get; init; } = null!;
     public string? ProjectDirectory { get; init; }
     public VeyraManifest? Manifest { get; init; }
@@ -88,6 +90,7 @@ public sealed class VeyraWorkspace
     private readonly TextWriter _log;
     private string? _activePath;
     private string? _workspaceRoot;
+    private string? _lastDependencyLogKey;
 
     public VeyraWorkspace(TextWriter? log = null)
     {
@@ -239,6 +242,7 @@ public sealed class VeyraWorkspace
             VeyraManifest? manifest = null;
             var manifestBag = new DiagnosticBag();
             var dependencyReferences = new List<string>();
+            var dependencyFingerprint = "";
             if (projectDirectory is not null)
             {
                 var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
@@ -247,11 +251,22 @@ public sealed class VeyraWorkspace
                 {
                     try
                     {
-                        dependencyReferences.AddRange(PackageManager.RestoreIfNeeded(projectDirectory, manifest, manifestBag));
+                        var resolution = PackageManager.ResolveForProject(projectDirectory, manifest);
+                        dependencyReferences.AddRange(resolution.References);
+                        dependencyFingerprint = resolution.Fingerprint;
+                        manifestBag.AddRange(resolution.Diagnostics);
+                        if (!string.Equals(_lastDependencyLogKey, dependencyFingerprint, StringComparison.Ordinal))
+                        {
+                            _lastDependencyLogKey = dependencyFingerprint;
+                            var errors = resolution.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+                            _log.WriteLine($"[veyra-lsp] project '{projectDirectory}': {dependencyReferences.Count} package reference(s)" +
+                                (errors.Count > 0 ? $", {errors.Count} dependency error(s): {string.Join(" | ", errors.Select(e => e.Message))}" : ""));
+                        }
                     }
                     catch (Exception ex)
                     {
                         manifestBag.Error("VEY5401", $"Failed to resolve project dependencies: {ex.Message}", SourceSpan.Synthetic());
+                        _log.WriteLine($"[veyra-lsp] dependency resolution failed for '{projectDirectory}': {ex.Message}");
                     }
                 }
             }
@@ -303,6 +318,8 @@ public sealed class VeyraWorkspace
                     Profile = profile,
                     ProjectDirectory = projectDirectory,
                     Manifest = manifest,
+                    DependencyReferences = dependencyReferences,
+                    DependencyFingerprint = dependencyFingerprint,
                     Key = "empty:" + profile.Name,
                     UsesStd = false,
                     ConfigurationDiagnostics = manifestBag.Items.ToList(),
@@ -333,6 +350,7 @@ public sealed class VeyraWorkspace
 
             var keyBuilder = new StringBuilder();
             keyBuilder.Append(profile.Name).Append('|').Append(projectDirectory ?? "").Append('|');
+            keyBuilder.Append(dependencyFingerprint).Append('|');
             if (projectDirectory is not null)
             {
                 var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
@@ -425,6 +443,8 @@ public sealed class VeyraWorkspace
                 Profile = profile,
                 ProjectDirectory = projectDirectory,
                 Manifest = manifest,
+                DependencyReferences = dependencyReferences,
+                DependencyFingerprint = dependencyFingerprint,
                 Key = key,
                 DeclaredNamespaces = namespaces,
                 ImportedNamespaces = imported,

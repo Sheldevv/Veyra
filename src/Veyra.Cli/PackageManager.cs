@@ -1,6 +1,10 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Veyra.Core;
 using Veyra.Core.Diagnostics;
 
@@ -19,13 +23,26 @@ public sealed class PackageLockEntry
 public sealed class PackageLock
 {
     public int Version { get; set; } = 1;
+    /// <summary>Target framework used to select compile-time and runtime assemblies.</summary>
+    public string? TargetFramework { get; set; }
+    /// <summary>Direct dependency constraints from <c>veyra.toml</c>, used to detect manifest changes.</summary>
+    public Dictionary<string, string> DirectDependencies { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, PackageLockEntry> Packages { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>Result of resolving a project's package dependencies for the compiler and language server.</summary>
+public sealed class DependencyResolution
+{
+    public List<string> References { get; init; } = new();
+    public List<Diagnostic> Diagnostics { get; init; } = new();
+    public string Fingerprint { get; init; } = "";
+    public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 }
 
 /// <summary>
 /// NuGet-compatible package management for Veyra projects. Packages are restored from
 /// veyra.toml sources (local directories or the NuGet v3 flat-container API), pinned in
-/// veyra.lock.json and referenced as .NET assemblies during compilation.
+/// veyra.lock.json and referenced as .NET assemblies during compilation and language-server analysis.
 /// </summary>
 public static class PackageManager
 {
@@ -37,7 +54,19 @@ public static class PackageManager
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+
+    private static readonly object CacheGate = new();
+    private static readonly Dictionary<string, CachedResolution> ResolutionCache = new(StringComparer.Ordinal);
+    private const int MaxCachedProjects = 32;
+    private static readonly TimeSpan FailedRestoreRetryDelay = TimeSpan.FromSeconds(5);
+
+    private sealed record CachedResolution(string StateKey, DependencyResolution Resolution, DateTime RecordedAt, bool Failed);
+
+    private sealed record PackageRequest(string Id, string Constraint, bool Direct);
+
+    private sealed record PackageDependency(string Id, string Constraint);
 
     public static PackageLock? LoadLock(string projectDirectory)
     {
@@ -45,7 +74,11 @@ public static class PackageManager
         if (!File.Exists(path)) return null;
         try
         {
-            return JsonSerializer.Deserialize<PackageLock>(File.ReadAllText(path), JsonOptions);
+            var lockFile = JsonSerializer.Deserialize<PackageLock>(File.ReadAllText(path), JsonOptions);
+            if (lockFile is null) return null;
+            lockFile.Packages = new Dictionary<string, PackageLockEntry>(lockFile.Packages ?? new(), StringComparer.OrdinalIgnoreCase);
+            lockFile.DirectDependencies = new Dictionary<string, string>(lockFile.DirectDependencies ?? new(), StringComparer.OrdinalIgnoreCase);
+            return lockFile;
         }
         catch
         {
@@ -56,118 +89,378 @@ public static class PackageManager
     public static void SaveLock(string projectDirectory, PackageLock lockFile)
     {
         File.WriteAllText(Path.Combine(projectDirectory, LockFileName), JsonSerializer.Serialize(lockFile, JsonOptions) + "\n");
+        InvalidateCache(projectDirectory);
     }
+
+    public static void InvalidateCache(string? projectDirectory = null)
+    {
+        lock (CacheGate)
+        {
+            if (projectDirectory is null)
+            {
+                ResolutionCache.Clear();
+                return;
+            }
+            ResolutionCache.Remove(NormalizeDirectory(projectDirectory));
+        }
+    }
+
+    /// <summary>
+    /// Resolves dependencies for the language server without touching any editor state.
+    /// Diagnostics include manifest restore failures and missing restored files.
+    /// </summary>
+    public static DependencyResolution ResolveForProject(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, bool force = false)
+        => ResolveCore(projectDirectory, manifest, force);
 
     public static List<string> RestoreIfNeeded(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, DiagnosticBag diagnostics, bool force = false)
     {
-        var lockFile = LoadLock(projectDirectory);
-        var needsRestore = force || lockFile is null;
-        if (!needsRestore)
+        var resolution = ResolveCore(projectDirectory, manifest, force);
+        foreach (var diagnostic in resolution.Diagnostics)
+            diagnostics.Add(diagnostic);
+        return resolution.References.ToList();
+    }
+
+    private static DependencyResolution ResolveCore(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, bool force)
+    {
+        var directory = NormalizeDirectory(projectDirectory);
+        var manifestStamp = BuildManifestStamp(directory, manifest);
+        var existingLock = LoadLock(directory);
+        var stateKey = BuildStateKey(directory, manifestStamp, existingLock);
+
+        if (!force)
         {
-            foreach (var dependency in manifest.Dependencies)
+            CachedResolution? cached;
+            lock (CacheGate)
             {
-                if (!lockFile!.Packages.TryGetValue(dependency.Key, out var entry))
-                {
-                    needsRestore = true;
-                    break;
-                }
-                if (dependency.Value != "*" && !entry.Version.Equals(dependency.Value, StringComparison.OrdinalIgnoreCase))
-                {
-                    needsRestore = true;
-                    break;
-                }
-                foreach (var assembly in entry.Assemblies)
-                {
-                    if (!File.Exists(Path.Combine(projectDirectory, assembly.Replace('/', Path.DirectorySeparatorChar))))
-                    {
-                        needsRestore = true;
-                        break;
-                    }
-                }
-                foreach (var asset in entry.NativeAssets)
-                {
-                    if (!File.Exists(Path.Combine(projectDirectory, asset.Replace('/', Path.DirectorySeparatorChar))))
-                    {
-                        needsRestore = true;
-                        break;
-                    }
-                }
-                if (needsRestore) break;
+                ResolutionCache.TryGetValue(directory, out cached);
+            }
+            if (cached is not null && cached.StateKey == stateKey &&
+                (!cached.Failed || DateTime.UtcNow - cached.RecordedAt < FailedRestoreRetryDelay))
+            {
+                return cached.Resolution;
             }
         }
-        if (needsRestore) return Restore(projectDirectory, manifest, diagnostics, update: force);
-        return CollectAssemblies(projectDirectory, lockFile!, diagnostics);
+
+        var bag = new DiagnosticBag();
+        List<string> references;
+        if (force || NeedsRestore(directory, manifest, existingLock))
+            references = RestoreCore(directory, manifest, bag, update: force);
+        else
+            references = CollectAssemblies(directory, existingLock!, bag);
+
+        var refreshedLock = LoadLock(directory);
+        var newStateKey = BuildStateKey(directory, manifestStamp, refreshedLock);
+        var resolution = new DependencyResolution
+        {
+            References = references,
+            Diagnostics = bag.Items.ToList(),
+            Fingerprint = newStateKey,
+        };
+        lock (CacheGate)
+        {
+            if (ResolutionCache.Count >= MaxCachedProjects && !ResolutionCache.ContainsKey(directory))
+                ResolutionCache.Clear();
+            ResolutionCache[directory] = new CachedResolution(newStateKey, resolution, DateTime.UtcNow, bag.HasErrors);
+        }
+        return resolution;
+    }
+
+    private static string NormalizeDirectory(string projectDirectory)
+    {
+        try { return Path.GetFullPath(projectDirectory); }
+        catch { return projectDirectory; }
+    }
+
+    private static string BuildManifestStamp(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest)
+    {
+        var sb = new StringBuilder();
+        sb.Append(manifest.TargetFramework).Append('|');
+        foreach (var dependency in manifest.Dependencies.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append(dependency.Key).Append('=').Append(dependency.Value).Append(';');
+        sb.Append('|');
+        foreach (var source in manifest.PackageSources.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append(source.Key).Append('=').Append(source.Value).Append(';');
+        var manifestPath = Path.Combine(projectDirectory, Veyra.Core.Configuration.VeyraManifest.FileName);
+        if (File.Exists(manifestPath))
+        {
+            var info = new FileInfo(manifestPath);
+            sb.Append('|').Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks);
+        }
+        return sb.ToString();
+    }
+
+    private static string BuildStateKey(string projectDirectory, string manifestStamp, PackageLock? lockFile)
+    {
+        var sb = new StringBuilder(manifestStamp);
+        if (lockFile is null)
+        {
+            sb.Append("|lock:none");
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+        }
+        var lockPath = Path.Combine(projectDirectory, LockFileName);
+        sb.Append("|lock:").Append(lockFile.TargetFramework ?? "");
+        if (File.Exists(lockPath))
+        {
+            var info = new FileInfo(lockPath);
+            sb.Append(':').Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks);
+        }
+        foreach (var dependency in (lockFile.DirectDependencies ?? new()).OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append("|d:").Append(dependency.Key).Append('=').Append(dependency.Value);
+        foreach (var package in lockFile.Packages.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append("|p:").Append(package.Key).Append('@').Append(package.Value.Version).Append(':').Append(package.Value.Sha256);
+            foreach (var relative in package.Value.Assemblies.Concat(package.Value.NativeAssets))
+            {
+                var full = Path.Combine(projectDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(full))
+                {
+                    var info = new FileInfo(full);
+                    sb.Append('|').Append(relative).Append('=').Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks);
+                }
+                else
+                {
+                    sb.Append('|').Append(relative).Append("=missing");
+                }
+            }
+        }
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    private static bool NeedsRestore(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, PackageLock? lockFile)
+    {
+        if (lockFile is null) return true;
+        if (!string.Equals(lockFile.TargetFramework, manifest.TargetFramework, StringComparison.OrdinalIgnoreCase)) return true;
+        var direct = lockFile.DirectDependencies ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (direct.Count != manifest.Dependencies.Count) return true;
+        foreach (var dependency in manifest.Dependencies)
+        {
+            var match = direct.FirstOrDefault(d => d.Key.Equals(dependency.Key, StringComparison.OrdinalIgnoreCase));
+            if (match.Key is null || !string.Equals(match.Value, dependency.Value, StringComparison.Ordinal)) return true;
+            if (!lockFile.Packages.TryGetValue(dependency.Key, out var entry)) return true;
+            if (!VersionSatisfies(entry.Version, dependency.Value, bareIsExact: true)) return true;
+            if (!EntryFilesExist(projectDirectory, entry)) return true;
+        }
+        return false;
+    }
+
+    private static bool EntryFilesExist(string projectDirectory, PackageLockEntry entry)
+    {
+        foreach (var assembly in entry.Assemblies)
+        {
+            if (!File.Exists(Path.Combine(projectDirectory, assembly.Replace('/', Path.DirectorySeparatorChar)))) return false;
+        }
+        foreach (var asset in entry.NativeAssets)
+        {
+            if (!File.Exists(Path.Combine(projectDirectory, asset.Replace('/', Path.DirectorySeparatorChar)))) return false;
+        }
+        return true;
     }
 
     public static List<string> Restore(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, DiagnosticBag diagnostics, bool update = false)
+        => RestoreCore(NormalizeDirectory(projectDirectory), manifest, diagnostics, update);
+
+    private static List<string> RestoreCore(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, DiagnosticBag diagnostics, bool update)
     {
+        InvalidateCache(projectDirectory);
         var previous = LoadLock(projectDirectory);
-        var result = new PackageLock();
+        var targetFramework = string.IsNullOrWhiteSpace(manifest.TargetFramework) ? "net10.0" : manifest.TargetFramework;
+        var result = new PackageLock { TargetFramework = targetFramework };
         foreach (var dependency in manifest.Dependencies)
+            result.DirectDependencies[dependency.Key] = dependency.Value;
+
+        var resolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<PackageRequest>();
+        foreach (var dependency in manifest.Dependencies.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase))
+            pending.Enqueue(new PackageRequest(dependency.Key, dependency.Value, Direct: true));
+
+        var processed = 0;
+        while (pending.Count > 0 && processed++ < 1024)
         {
-            var name = dependency.Key;
-            var requested = dependency.Value;
+            var request = pending.Dequeue();
+            if (resolved.TryGetValue(request.Id, out var existingVersion))
+            {
+                if (!VersionSatisfies(existingVersion, request.Constraint, bareIsExact: request.Direct))
+                {
+                    diagnostics.Warning("VEY5404",
+                        $"Package '{request.Id}' version {existingVersion} does not satisfy the requested range '{request.Constraint}'. Use an explicit version in {Veyra.Core.Configuration.VeyraManifest.FileName} if needed.",
+                        SourceSpan.Synthetic());
+                }
+                continue;
+            }
+            PackageLockEntry? entry;
+            string? version;
             try
             {
-                if (!update && previous is not null && previous.Packages.TryGetValue(name, out var previousEntry) && previousEntry.Assemblies.Count > 0 &&
-                    (requested == "*" || requested == previousEntry.Version) &&
-                    previousEntry.Assemblies.All(a => File.Exists(Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar)))) &&
-                    previousEntry.NativeAssets.All(a => File.Exists(Path.Combine(projectDirectory, a.Replace('/', Path.DirectorySeparatorChar)))))
-                {
-                    result.Packages[name] = previousEntry;
-                    continue;
-                }
-                var installed = ResolveAndInstall(projectDirectory, manifest, name, requested, update, previous, diagnostics);
-                if (installed is null) continue;
-                result.Packages[name] = installed;
+                (version, entry) = ResolvePackage(projectDirectory, manifest, request, previous, update, diagnostics);
             }
             catch (Exception ex)
             {
-                diagnostics.Error("VEY5401", $"Failed to restore package '{name}': {ex.Message}", SourceSpan.Synthetic());
+                diagnostics.Error("VEY5401", $"Failed to restore package '{request.Id}': {ex.Message}", SourceSpan.Synthetic());
+                continue;
+            }
+            if (version is null || entry is null) continue;
+            result.Packages[request.Id] = entry;
+            resolved[request.Id] = version;
+            var packageDirectory = PackageDirectory(projectDirectory, request.Id, version);
+            foreach (var dependency in ReadPackageDependencies(packageDirectory, targetFramework))
+            {
+                if (dependency.Id.Equals(request.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                pending.Enqueue(new PackageRequest(dependency.Id, dependency.Constraint, Direct: false));
             }
         }
+
         if (!diagnostics.HasErrors) SaveLock(projectDirectory, result);
         return CollectAssemblies(projectDirectory, result, diagnostics);
     }
 
-    private static PackageLockEntry? ResolveAndInstall(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, string id, string requested,
-        bool update, PackageLock? previous, DiagnosticBag diagnostics)
+    private static (string? Version, PackageLockEntry? Entry) ResolvePackage(
+        string projectDirectory,
+        Veyra.Core.Configuration.VeyraManifest manifest,
+        PackageRequest request,
+        PackageLock? previous,
+        bool update,
+        DiagnosticBag diagnostics)
     {
-        var sources = manifest.PackageSources.Count > 0
-            ? manifest.PackageSources.Select(p => ResolveSourcePath(projectDirectory, p.Value)).ToList()
-            : new List<string> { NuGetFlatContainer };
-
-        // Reuse the pinned version on normal restores when it is still compatible.
-        if (!update && requested == "*" && previous is not null && previous.Packages.TryGetValue(id, out var pinned))
-            requested = pinned.Version;
-
-        if (requested != "*")
+        var targetFramework = string.IsNullOrWhiteSpace(manifest.TargetFramework) ? "net10.0" : manifest.TargetFramework;
+        if (!update && previous is not null &&
+            previous.Packages.TryGetValue(request.Id, out var previousEntry) &&
+            VersionSatisfies(previousEntry.Version, request.Constraint, bareIsExact: request.Direct) &&
+            (string.IsNullOrEmpty(previous.TargetFramework) || string.Equals(previous.TargetFramework, targetFramework, StringComparison.OrdinalIgnoreCase)) &&
+            EntryFilesExist(projectDirectory, previousEntry))
         {
-            foreach (var source in sources)
-            {
-                if (TryInstallFromSource(projectDirectory, source, id, requested, out var entry)) return entry;
-            }
+            return (previousEntry.Version, CloneEntry(previousEntry));
         }
-        else
+
+        var versions = CandidateVersions(projectDirectory, manifest, request.Id)
+            .Where(v => VersionSatisfies(v, request.Constraint, bareIsExact: request.Direct))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(v => v, Comparer<string>.Create(CompareVersions))
+            .ToList();
+        if (request.Direct && TryGetExactVersion(request.Constraint, out var exact) &&
+            !versions.Contains(exact, StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var source in sources)
-            {
-                var versions = ListVersions(source, id);
-                foreach (var version in versions.OrderByDescending(v => v, Comparer<string>.Create(CompareVersions)))
-                {
-                    if (TryInstallFromSource(projectDirectory, source, id, version, out var entry)) return entry;
-                }
-            }
+            versions.Insert(0, exact);
         }
+
+        foreach (var version in versions)
+        {
+            var entry = TryInstallVersion(projectDirectory, manifest, request.Id, version, targetFramework, previous, update);
+            if (entry is not null) return (version, entry);
+        }
+
+        var sources = ResolveSources(projectDirectory, manifest);
         var location = string.Join(", ", sources);
-        diagnostics.Error("VEY5402", $"Package '{id}'{(requested == "*" ? "" : " " + requested)} was not found in the configured package sources: {location}.", SourceSpan.Synthetic());
-        return null;
+        diagnostics.Error("VEY5402",
+            $"Package '{request.Id}'{(request.Constraint == "*" ? "" : " " + request.Constraint)} was not found in the configured package sources: {location}. Check veyra.toml and run 'veyra restore'.",
+            SourceSpan.Synthetic());
+        diagnostics.Error("VEY5405",
+            "Restored package assemblies are unavailable to the compiler and language server. Run 'veyra restore' and reopen the project after fixing package restore errors.",
+            SourceSpan.Synthetic());
+        return (null, null);
+    }
+
+    private static PackageLockEntry CloneEntry(PackageLockEntry entry) => new()
+    {
+        Version = entry.Version,
+        Sha256 = entry.Sha256,
+        Assemblies = new List<string>(entry.Assemblies),
+        NativeAssets = new List<string>(entry.NativeAssets),
+    };
+
+    private static PackageLockEntry? TryInstallVersion(
+        string projectDirectory,
+        Veyra.Core.Configuration.VeyraManifest manifest,
+        string id,
+        string version,
+        string targetFramework,
+        PackageLock? previous,
+        bool update)
+    {
+        if (!update && previous is not null && previous.Packages.TryGetValue(id, out var previousEntry) &&
+            previousEntry.Version.Equals(version, StringComparison.OrdinalIgnoreCase) &&
+            EntryFilesExist(projectDirectory, previousEntry) &&
+            (string.IsNullOrEmpty(previous.TargetFramework) || string.Equals(previous.TargetFramework, targetFramework, StringComparison.OrdinalIgnoreCase)))
+        {
+            return CloneEntry(previousEntry);
+        }
+
+        var targetDirectory = PackageDirectory(projectDirectory, id, version);
+        if (update && Directory.Exists(targetDirectory))
+        {
+            Directory.Delete(targetDirectory, recursive: true);
+        }
+        if (!Directory.Exists(targetDirectory) || !IsExtractedPackage(targetDirectory))
+        {
+            foreach (var source in ResolveSources(projectDirectory, manifest))
+            {
+                if (TryInstallFromSource(projectDirectory, source, id, version, targetFramework, out var entry))
+                    return entry;
+            }
+            if (TryInstallFromCache(projectDirectory, id, version, targetFramework, out var cachedEntry))
+                return cachedEntry;
+            return null;
+        }
+
+        // The package is already extracted under packages/. Re-select assets for the current
+        // target framework (for example after changing target_framework without a network restore).
+        var selectedEntry = BuildEntryFromDirectory(projectDirectory, targetDirectory, version, previous, targetFramework);
+        return selectedEntry.Assemblies.Count > 0 || File.Exists(FindNuspec(targetDirectory) ?? "") ? selectedEntry : null;
+    }
+
+    private static bool IsExtractedPackage(string packageDirectory)
+    {
+        return FindNuspec(packageDirectory) is not null ||
+               Directory.Exists(Path.Combine(packageDirectory, "lib")) ||
+               Directory.Exists(Path.Combine(packageDirectory, "ref")) ||
+               Directory.Exists(Path.Combine(packageDirectory, "runtimes")) ||
+               Directory.EnumerateFiles(packageDirectory, "*.dll", SearchOption.TopDirectoryOnly).Any();
+    }
+
+    private static PackageLockEntry BuildEntryFromDirectory(
+        string projectDirectory,
+        string packageDirectory,
+        string version,
+        PackageLock? previous,
+        string targetFramework)
+    {
+        var entry = new PackageLockEntry { Version = version };
+        if (previous is not null && previous.Packages.TryGetValue(Path.GetFileName(Path.GetDirectoryName(packageDirectory)!) ?? "", out var previousEntry) &&
+            previousEntry.Version.Equals(version, StringComparison.OrdinalIgnoreCase))
+        {
+            entry = CloneEntry(previousEntry);
+        }
+        var assemblies = SelectPackageAssemblies(packageDirectory, targetFramework, SdkBuild.CurrentHostRuntime());
+        entry.Version = version;
+        entry.Assemblies = assemblies.Select(a => Path.GetRelativePath(projectDirectory, a).Replace('\\', '/')).ToList();
+        entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, packageDirectory);
+        return entry;
+    }
+
+    private static List<string> ResolveSources(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest)
+    {
+        if (manifest.PackageSources.Count == 0) return new List<string> { NuGetFlatContainer };
+        return manifest.PackageSources
+            .OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(s => ResolveSourcePath(projectDirectory, s.Value))
+            .ToList();
     }
 
     private static string ResolveSourcePath(string projectDirectory, string source)
     {
         if (source.StartsWith("http", StringComparison.OrdinalIgnoreCase) || Path.IsPathRooted(source)) return source;
         return Path.GetFullPath(Path.Combine(projectDirectory, source));
+    }
+
+    private static string PackageDirectory(string projectDirectory, string id, string version)
+        => Path.Combine(projectDirectory, PackagesDirectoryName, id.ToLowerInvariant(), version);
+
+    private static IEnumerable<string> CandidateVersions(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, string id)
+    {
+        foreach (var source in ResolveSources(projectDirectory, manifest))
+        {
+            foreach (var version in ListVersions(source, id)) yield return version;
+        }
+        foreach (var version in ListCachedVersions(id)) yield return version;
     }
 
     /// <summary>Compares two package versions using numeric components and prerelease rules.</summary>
@@ -200,21 +493,77 @@ public static class PackageManager
         return string.Compare(a.PreRelease, b.PreRelease, StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool VersionSatisfies(string version, string constraint, bool bareIsExact = true)
+    {
+        constraint = (constraint ?? "").Trim();
+        if (constraint.Length == 0 || constraint == "*") return true;
+        if (constraint.StartsWith("[") || constraint.StartsWith("("))
+        {
+            if (constraint.EndsWith("]") || constraint.EndsWith(")"))
+            {
+                var inside = constraint[1..^1];
+                var comma = inside.IndexOf(',');
+                if (comma < 0)
+                    return constraint[0] == '[' && CompareVersions(version, inside.Trim()) == 0;
+                var lower = inside[..comma].Trim();
+                var upper = inside[(comma + 1)..].Trim();
+                if (lower.Length > 0)
+                {
+                    var c = CompareVersions(version, lower);
+                    if (c < 0 || (c == 0 && constraint[0] == '(')) return false;
+                }
+                if (upper.Length > 0)
+                {
+                    var c = CompareVersions(version, upper);
+                    if (c > 0 || (c == 0 && constraint[^1] == ')')) return false;
+                }
+                return true;
+            }
+        }
+        if (constraint.StartsWith(">=", StringComparison.Ordinal)) return CompareVersions(version, constraint[2..].Trim()) >= 0;
+        if (constraint.StartsWith("<=", StringComparison.Ordinal)) return CompareVersions(version, constraint[2..].Trim()) <= 0;
+        if (constraint.StartsWith(">", StringComparison.Ordinal)) return CompareVersions(version, constraint[1..].Trim()) > 0;
+        if (constraint.StartsWith("<", StringComparison.Ordinal)) return CompareVersions(version, constraint[1..].Trim()) < 0;
+        if (constraint.StartsWith("=", StringComparison.Ordinal)) return CompareVersions(version, constraint[1..].Trim()) == 0;
+        if (bareIsExact) return CompareVersions(version, constraint) == 0;
+        return CompareVersions(version, constraint) >= 0;
+    }
+
+    private static bool TryGetExactVersion(string constraint, out string version)
+    {
+        constraint = constraint.Trim();
+        if (constraint.StartsWith("[") && constraint.EndsWith("]") && !constraint.Contains(','))
+        {
+            version = constraint[1..^1].Trim();
+            return version.Length > 0;
+        }
+        version = constraint;
+        return Regex.IsMatch(constraint, @"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$");
+    }
+
     private static List<string> ListVersions(string source, string id)
     {
+        var versions = new List<string>();
         if (Directory.Exists(source))
         {
-            var versions = new List<string>();
-            var direct = Path.Combine(source, id);
-            if (Directory.Exists(direct)) versions.AddRange(Directory.EnumerateDirectories(direct).Select(d => Path.GetFileName(d)));
-            foreach (var file in Directory.EnumerateFiles(source, id + ".*.nupkg"))
+            foreach (var idDirectory in Directory.EnumerateDirectories(source))
+            {
+                if (!Path.GetFileName(idDirectory).Equals(id, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var versionDirectory in Directory.EnumerateDirectories(idDirectory))
+                    versions.Add(Path.GetFileName(versionDirectory));
+                break;
+            }
+            var prefix = id + ".";
+            foreach (var file in Directory.EnumerateFiles(source, "*.nupkg"))
             {
                 var name = Path.GetFileNameWithoutExtension(file);
-                versions.Add(name[(id.Length + 1)..]);
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                var version = name[prefix.Length..];
+                if (version.Length > 0 && char.IsDigit(version[0])) versions.Add(version);
             }
             return versions.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
-        if (!source.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return new List<string>();
+        if (!source.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return versions;
         try
         {
             using var http = CreateHttpClient();
@@ -227,9 +576,41 @@ public static class PackageManager
         }
         catch
         {
-            // Source is unreachable; try the next source.
+            // Source is unreachable; try the next source or cache.
         }
-        return new List<string>();
+        return versions;
+    }
+
+    private static string GlobalPackagesRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+        if (!string.IsNullOrWhiteSpace(configured)) return configured!;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+            home = Environment.GetEnvironmentVariable("HOME") ?? Environment.GetEnvironmentVariable("USERPROFILE") ?? "";
+        return Path.Combine(home, ".nuget", "packages");
+    }
+
+    private static List<string> ListCachedVersions(string id)
+    {
+        var versions = new List<string>();
+        var root = GlobalPackagesRoot();
+        if (!Directory.Exists(root)) return versions;
+        var idDirectory = FindChildDirectory(root, id);
+        if (idDirectory is null) return versions;
+        foreach (var versionDirectory in Directory.EnumerateDirectories(idDirectory))
+            versions.Add(Path.GetFileName(versionDirectory));
+        return versions;
+    }
+
+    private static string? FindChildDirectory(string parent, string name)
+    {
+        if (!Directory.Exists(parent)) return null;
+        foreach (var directory in Directory.EnumerateDirectories(parent))
+        {
+            if (Path.GetFileName(directory).Equals(name, StringComparison.OrdinalIgnoreCase)) return directory;
+        }
+        return null;
     }
 
     private static HttpClient CreateHttpClient()
@@ -239,33 +620,33 @@ public static class PackageManager
         return client;
     }
 
-    private static bool TryInstallFromSource(string projectDirectory, string source, string id, string version, out PackageLockEntry entry)
+    private static bool TryInstallFromSource(
+        string projectDirectory,
+        string source,
+        string id,
+        string version,
+        string targetFramework,
+        out PackageLockEntry entry)
     {
         entry = new PackageLockEntry { Version = version };
-        var targetDirectory = Path.Combine(projectDirectory, PackagesDirectoryName, id.ToLowerInvariant(), version);
+        var targetDirectory = PackageDirectory(projectDirectory, id, version);
 
         if (Directory.Exists(source))
         {
-            // Local directory source: either <source>/<id>/<version>/ (loose files) or <source>/<id>.<version>.nupkg.
-            var looseDirectory = Path.Combine(source, id, version);
-            if (Directory.Exists(looseDirectory))
+            var idDirectory = FindChildDirectory(source, id);
+            var looseDirectory = idDirectory is not null ? FindChildDirectory(idDirectory, version) : null;
+            if (looseDirectory is not null)
             {
-                if (Directory.Exists(targetDirectory)) Directory.Delete(targetDirectory, recursive: true);
+                if (Directory.Exists(targetDirectory)) Directory.Delete(targetDirectory, true);
                 CopyDirectory(looseDirectory, targetDirectory);
-                entry.Assemblies = CollectDllsRelative(projectDirectory, targetDirectory);
+                entry.Assemblies = SelectPackageAssemblies(targetDirectory, targetFramework, SdkBuild.CurrentHostRuntime())
+                    .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/')).ToList();
                 entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, targetDirectory);
-                return entry.Assemblies.Count > 0;
+                return entry.Assemblies.Count > 0 || FindNuspec(targetDirectory) is not null;
             }
-            var nupkgPath = Path.Combine(source, id + "." + version + ".nupkg");
-            if (!File.Exists(nupkgPath))
-            {
-                var alt = Path.Combine(source, id.ToLowerInvariant() + "." + version + ".nupkg");
-                if (File.Exists(alt)) nupkgPath = alt;
-            }
-            if (File.Exists(nupkgPath))
-            {
-                return InstallFromNupkg(projectDirectory, File.ReadAllBytes(nupkgPath), id, version, targetDirectory, entry);
-            }
+            var nupkgPath = FindLocalNupkg(source, id, version);
+            if (nupkgPath is not null)
+                return InstallFromNupkg(projectDirectory, File.ReadAllBytes(nupkgPath), id, version, targetDirectory, targetFramework, entry);
             return false;
         }
 
@@ -277,7 +658,7 @@ public static class PackageManager
             var lower = id.ToLowerInvariant();
             var url = baseUrl + lower + "/" + version.ToLowerInvariant() + "/" + lower + "." + version.ToLowerInvariant() + ".nupkg";
             var bytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
-            return InstallFromNupkg(projectDirectory, bytes, id, version, targetDirectory, entry);
+            return InstallFromNupkg(projectDirectory, bytes, id, version, targetDirectory, targetFramework, entry);
         }
         catch
         {
@@ -285,7 +666,52 @@ public static class PackageManager
         }
     }
 
-    private static bool InstallFromNupkg(string projectDirectory, byte[] packageBytes, string id, string version, string targetDirectory, PackageLockEntry entry)
+    private static string? FindLocalNupkg(string source, string id, string version)
+    {
+        var expected = id + "." + version;
+        foreach (var file in Directory.EnumerateFiles(source, "*.nupkg"))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (name.Equals(expected, StringComparison.OrdinalIgnoreCase)) return file;
+        }
+        return null;
+    }
+
+    private static bool TryInstallFromCache(
+        string projectDirectory,
+        string id,
+        string version,
+        string targetFramework,
+        out PackageLockEntry entry)
+    {
+        entry = new PackageLockEntry { Version = version };
+        var root = GlobalPackagesRoot();
+        if (!Directory.Exists(root)) return false;
+        var idDirectory = FindChildDirectory(root, id);
+        var versionDirectory = idDirectory is not null ? FindChildDirectory(idDirectory, version) : null;
+        if (versionDirectory is null) return false;
+
+        var targetDirectory = PackageDirectory(projectDirectory, id, version);
+        if (Directory.Exists(targetDirectory)) Directory.Delete(targetDirectory, true);
+        var nupkg = FindLocalNupkg(versionDirectory, id, version);
+        if (nupkg is not null)
+            return InstallFromNupkg(projectDirectory, File.ReadAllBytes(nupkg), id, version, targetDirectory, targetFramework, entry);
+
+        CopyDirectory(versionDirectory, targetDirectory);
+        entry.Assemblies = SelectPackageAssemblies(targetDirectory, targetFramework, SdkBuild.CurrentHostRuntime())
+            .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/')).ToList();
+        entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, targetDirectory);
+        return entry.Assemblies.Count > 0 || FindNuspec(targetDirectory) is not null;
+    }
+
+    private static bool InstallFromNupkg(
+        string projectDirectory,
+        byte[] packageBytes,
+        string id,
+        string version,
+        string targetDirectory,
+        string targetFramework,
+        PackageLockEntry entry)
     {
         if (Directory.Exists(targetDirectory)) Directory.Delete(targetDirectory, recursive: true);
         Directory.CreateDirectory(targetDirectory);
@@ -302,36 +728,230 @@ public static class PackageManager
                 zipEntry.ExtractToFile(destination, overwrite: true);
             }
         }
-        var dlls = SelectLibAssemblies(targetDirectory);
+        entry.Version = version;
         entry.Sha256 = Convert.ToHexString(SHA256.HashData(packageBytes)).ToLowerInvariant();
-        entry.Assemblies = dlls.Select(d => Path.GetRelativePath(projectDirectory, d).Replace('\\', '/')).ToList();
+        entry.Assemblies = SelectPackageAssemblies(targetDirectory, targetFramework, SdkBuild.CurrentHostRuntime())
+            .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/')).ToList();
         entry.NativeAssets = CollectNativeAssetsRelative(projectDirectory, targetDirectory);
-        return entry.Assemblies.Count > 0;
+        return entry.Assemblies.Count > 0 || FindNuspec(targetDirectory) is not null;
     }
 
-    private static List<string> SelectLibAssemblies(string packageDirectory)
+    private static string? FindNuspec(string packageDirectory)
     {
+        if (!Directory.Exists(packageDirectory)) return null;
+        return Directory.EnumerateFiles(packageDirectory, "*.nuspec", SearchOption.TopDirectoryOnly).FirstOrDefault()
+            ?? Directory.EnumerateFiles(packageDirectory, "*.nuspec", SearchOption.AllDirectories).FirstOrDefault();
+    }
+
+    private static List<PackageDependency> ReadPackageDependencies(string packageDirectory, string targetFramework)
+    {
+        var result = new List<PackageDependency>();
+        var nuspecPath = FindNuspec(packageDirectory);
+        if (nuspecPath is null) return result;
+        try
+        {
+            var document = XDocument.Load(nuspecPath);
+            var metadata = document.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "metadata");
+            var dependencies = metadata?.Elements().FirstOrDefault(e => e.Name.LocalName == "dependencies");
+            if (dependencies is null) return result;
+
+            IEnumerable<XElement> dependencyNodes;
+            var groups = dependencies.Elements().Where(e => e.Name.LocalName == "group").ToList();
+            if (groups.Count > 0)
+            {
+                var compatibleGroups = groups
+                    .Select(g => (Group: g, Tfm: (string?)g.Attribute("targetFramework")?.Value))
+                    .Where(x => string.IsNullOrWhiteSpace(x.Tfm) || IsTfmCompatible(x.Tfm!, targetFramework))
+                    .ToList();
+                var selected = compatibleGroups
+                    .Where(x => !string.IsNullOrWhiteSpace(x.Tfm))
+                    .OrderByDescending(x => TfmRank(x.Tfm!, targetFramework))
+                    .Select(x => x.Group)
+                    .FirstOrDefault();
+                selected ??= compatibleGroups.FirstOrDefault(x => string.IsNullOrWhiteSpace(x.Tfm)).Group;
+                if (selected is null) return result;
+                dependencyNodes = selected.Elements().Where(e => e.Name.LocalName == "dependency");
+            }
+            else
+            {
+                dependencyNodes = dependencies.Elements().Where(e => e.Name.LocalName == "dependency");
+            }
+            foreach (var node in dependencyNodes)
+            {
+                var id = node.Attribute("id")?.Value?.Trim();
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var version = node.Attribute("version")?.Value?.Trim();
+                if (string.IsNullOrWhiteSpace(version)) version = "0.0.0";
+                result.Add(new PackageDependency(id!, version!));
+            }
+        }
+        catch
+        {
+            // A missing or malformed nuspec means no transitive dependency metadata is available.
+        }
+        return result;
+    }
+
+    private static List<string> SelectPackageAssemblies(string packageDirectory, string targetFramework, string runtimeIdentifier)
+    {
+        var selected = new List<string>();
+        var selectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddFiles(IEnumerable<string> files, bool replace)
+        {
+            foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(file);
+                if (replace && selectedNames.Contains(name))
+                {
+                    selected.RemoveAll(f => Path.GetFileName(f).Equals(name, StringComparison.OrdinalIgnoreCase));
+                    selectedNames.Remove(name);
+                }
+                if (!selectedNames.Add(name)) continue;
+                selected.Add(file);
+            }
+        }
+
         var libDirectory = Path.Combine(packageDirectory, "lib");
-        if (!Directory.Exists(libDirectory))
+        var refDirectory = Path.Combine(packageDirectory, "ref");
+        var refTfm = ChooseBestTfm(refDirectory, targetFramework);
+        var refFiles = refTfm is not null ? EnumerateDlls(Path.Combine(refDirectory, refTfm)).ToList() : new List<string>();
+        if (refFiles.Count > 0)
         {
-            return Directory.EnumerateFiles(packageDirectory, "*.dll", SearchOption.AllDirectories)
-                .Where(f => !Path.GetFileName(f).Equals("_._", StringComparison.Ordinal))
-                .ToList();
+            AddFiles(refFiles, replace: false);
         }
-        string[] priority = { "net10.0", "net9.0", "net8.0", "net7.0", "net6.0", "netstandard2.1", "netstandard2.0" };
-        foreach (var tfm in priority)
+        else
         {
-            var directory = Path.Combine(libDirectory, tfm);
-            if (!Directory.Exists(directory)) continue;
-            var dlls = Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly).ToList();
-            if (dlls.Count > 0) return dlls;
+            var libTfm = ChooseBestTfm(libDirectory, targetFramework);
+            if (libTfm is not null)
+                AddFiles(EnumerateDlls(Path.Combine(libDirectory, libTfm)), replace: false);
         }
-        foreach (var directory in Directory.EnumerateDirectories(libDirectory).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+
+        // Runtime-specific managed assets override the neutral implementation when present.
+        var runtimesDirectory = Path.Combine(packageDirectory, "runtimes");
+        if (Directory.Exists(runtimesDirectory))
         {
-            var dlls = Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly).ToList();
-            if (dlls.Count > 0) return dlls;
+            var ridDirectory = FindChildDirectory(runtimesDirectory, runtimeIdentifier);
+            if (ridDirectory is not null)
+            {
+                var ridLib = Path.Combine(ridDirectory, "lib");
+                var ridTfm = ChooseBestTfm(ridLib, targetFramework);
+                if (ridTfm is not null)
+                    AddFiles(EnumerateDlls(Path.Combine(ridLib, ridTfm)), replace: true);
+            }
         }
-        return Directory.EnumerateFiles(libDirectory, "*.dll", SearchOption.AllDirectories).ToList();
+
+        if (selected.Count == 0)
+        {
+            // Fallback for loose test packages and packages with non-standard layouts.
+            var rootDlls = Directory.Exists(packageDirectory)
+                ? Directory.EnumerateFiles(packageDirectory, "*.dll", SearchOption.TopDirectoryOnly)
+                : Enumerable.Empty<string>();
+            AddFiles(rootDlls, replace: false);
+        }
+        if (selected.Count == 0 && Directory.Exists(packageDirectory))
+        {
+            var excluded = new[] { "runtimes", "build", "buildTransitive", "buildMultiTargeting", "content", "contentFiles", "tools", "_rels", "package" };
+            var fallback = Directory.EnumerateFiles(packageDirectory, "*.dll", SearchOption.AllDirectories)
+                .Where(f => !Path.GetRelativePath(packageDirectory, f)
+                    .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Any(part => excluded.Contains(part, StringComparer.OrdinalIgnoreCase)));
+            AddFiles(fallback, replace: false);
+        }
+        return selected;
+    }
+
+    private static IEnumerable<string> EnumerateDlls(string directory)
+        => Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly) : Enumerable.Empty<string>();
+
+    private static string? ChooseBestTfm(string baseDirectory, string targetFramework)
+    {
+        if (!Directory.Exists(baseDirectory)) return null;
+        var candidates = Directory.EnumerateDirectories(baseDirectory).Select(Path.GetFileName).Where(n => !string.IsNullOrEmpty(n)).Cast<string>().ToList();
+        string? best = null;
+        var bestRank = -1;
+        foreach (var candidate in candidates)
+        {
+            var rank = TfmRank(candidate, targetFramework);
+            if (rank < 0) continue;
+            if (rank > bestRank || (rank == bestRank && best is not null && CompareVersions(NormalizeTfm(candidate), NormalizeTfm(best)) > 0))
+            {
+                best = candidate;
+                bestRank = rank;
+            }
+        }
+        return best;
+    }
+
+    private static string NormalizeTfm(string tfm)
+    {
+        var value = tfm.Trim().ToLowerInvariant();
+        if (value.StartsWith(".")) value = value[1..];
+        var dash = value.IndexOf('-');
+        if (dash > 0) value = value[..dash];
+        return value;
+    }
+
+    private static (string Family, int Major, int Minor)? ParseTfm(string tfm)
+    {
+        var normalized = NormalizeTfm(tfm);
+        string family;
+        string versionPart;
+        if (normalized.StartsWith("netstandard", StringComparison.Ordinal))
+        {
+            family = "netstandard";
+            versionPart = normalized["netstandard".Length..];
+        }
+        else if (normalized.StartsWith("netcoreapp", StringComparison.Ordinal))
+        {
+            family = "netcoreapp";
+            versionPart = normalized["netcoreapp".Length..];
+        }
+        else if (normalized.StartsWith("net", StringComparison.Ordinal))
+        {
+            family = "net";
+            versionPart = normalized["net".Length..];
+        }
+        else
+        {
+            return null;
+        }
+        var parts = versionPart.Split('.');
+        if (parts.Length == 0 || !int.TryParse(parts[0], out var major)) return null;
+        var minor = parts.Length > 1 && int.TryParse(parts[1], out var parsedMinor) ? parsedMinor : 0;
+        if (family == "net" && major < 5 && versionPart.Length > 2) return null;
+        return (family, major, minor);
+    }
+
+    private static bool IsTfmCompatible(string candidateTfm, string targetFramework)
+    {
+        return TfmRank(candidateTfm, targetFramework) >= 0;
+    }
+
+    private static int TfmRank(string candidateTfm, string targetFramework)
+    {
+        var candidate = ParseTfm(candidateTfm);
+        var target = ParseTfm(targetFramework);
+        if (candidate is null || target is null) return -1;
+        var c = candidate.Value;
+        var t = target.Value;
+        if (t.Family == "netstandard")
+        {
+            if (c.Family != "netstandard" || c.Major > t.Major || (c.Major == t.Major && c.Minor > t.Minor)) return -1;
+            return c.Major * 100 + c.Minor;
+        }
+        if (t.Family != "net") return -1;
+        if (c.Family == "net")
+        {
+            if (c.Major > t.Major || (c.Major == t.Major && c.Minor > t.Minor)) return -1;
+            return 10000 + c.Major * 100 + c.Minor;
+        }
+        if (c.Family == "netstandard")
+        {
+            if (c.Major > 2 || (c.Major == 2 && c.Minor > 1)) return -1;
+            return 1000 + c.Major * 100 + c.Minor;
+        }
+        return -1;
     }
 
     private static void CopyDirectory(string source, string destination)
@@ -344,16 +964,6 @@ public static class PackageManager
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, overwrite: true);
         }
-    }
-
-    private static List<string> CollectDllsRelative(string projectDirectory, string directory)
-    {
-        if (!Directory.Exists(directory)) return new List<string>();
-        var runtimeRoot = Path.Combine(directory, "runtimes") + Path.DirectorySeparatorChar;
-        return Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories)
-            .Where(f => !f.StartsWith(runtimeRoot, StringComparison.Ordinal))
-            .Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/'))
-            .ToList();
     }
 
     /// <summary>Collects native runtime assets stored under <c>runtimes/&lt;rid&gt;/native/</c>.</summary>

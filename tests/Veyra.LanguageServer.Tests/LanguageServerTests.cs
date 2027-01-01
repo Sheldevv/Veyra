@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Veyra.Cli;
 using Veyra.LanguageServer;
 using Xunit;
@@ -1091,6 +1094,398 @@ public class LanguageServerTests
             Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
             try { Directory.Delete(root, true); } catch { /* best effort */ }
         }
+    }
+
+    private static string BuildFixtureDll(string directory, string assemblyName, string source)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var references = new List<MetadataReference>();
+        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (!string.IsNullOrEmpty(tpa))
+        {
+            foreach (var path in tpa!.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try { references.Add(MetadataReference.CreateFromFile(path)); }
+                catch { /* skip non-managed host files */ }
+            }
+        }
+        if (references.Count == 0)
+            references.Add(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            new[] { tree },
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var dllPath = Path.Combine(directory, assemblyName + ".dll");
+        var emit = compilation.Emit(dllPath);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)));
+        return dllPath;
+    }
+
+    private static void CreateFixtureNupkg(string sourceDirectory, string id, string version, IEnumerable<(string Name, string Path)> assemblies,
+        params (string Id, string Version)[] dependencies)
+    {
+        Directory.CreateDirectory(sourceDirectory);
+        var nupkgPath = Path.Combine(sourceDirectory, $"{id}.{version}.nupkg");
+        if (File.Exists(nupkgPath)) File.Delete(nupkgPath);
+        using var archive = ZipFile.Open(nupkgPath, ZipArchiveMode.Create);
+        var dependencyXml = dependencies.Length == 0
+            ? ""
+            : "<dependencies><group targetFramework=\"net10.0\">" +
+              string.Concat(dependencies.Select(d => $"<dependency id=\"{d.Id}\" version=\"{d.Version}\" />")) +
+              "</group></dependencies>";
+        var nuspec = "<?xml version=\"1.0\"?>\n" +
+                     "<package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd\">" +
+                     $"<metadata><id>{id}</id><version>{version}</version><authors>Veyra Tests</authors><description>Fixture package</description>{dependencyXml}</metadata>" +
+                     "</package>";
+        using (var writer = new StreamWriter(archive.CreateEntry(id + ".nuspec").Open()))
+            writer.Write(nuspec);
+        foreach (var (name, path) in assemblies)
+        {
+            var entry = archive.CreateEntry($"lib/net10.0/{name}.dll");
+            using var output = entry.Open();
+            using var input = File.OpenRead(path);
+            input.CopyTo(output);
+        }
+    }
+
+    private static void CreateRawFixtureNupkg(string sourceDirectory, string id, string version, IEnumerable<(string Entry, string Path)> files)
+    {
+        Directory.CreateDirectory(sourceDirectory);
+        var nupkgPath = Path.Combine(sourceDirectory, $"{id}.{version}.nupkg");
+        if (File.Exists(nupkgPath)) File.Delete(nupkgPath);
+        using var archive = ZipFile.Open(nupkgPath, ZipArchiveMode.Create);
+        var nuspec = "<?xml version=\"1.0\"?>\n" +
+                     "<package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd\">" +
+                     $"<metadata><id>{id}</id><version>{version}</version><authors>Veyra Tests</authors><description>Fixture package</description></metadata>" +
+                     "</package>";
+        using (var writer = new StreamWriter(archive.CreateEntry(id + ".nuspec").Open()))
+            writer.Write(nuspec);
+        foreach (var (entryName, filePath) in files)
+        {
+            var entry = archive.CreateEntry(entryName);
+            using var output = entry.Open();
+            using var input = File.OpenRead(filePath);
+            input.CopyTo(output);
+        }
+    }
+
+    private static string WritePackageManifest(string project, string dependencies, string sourceDirectory, string targetFramework = "net10.0")
+    {
+        var manifest =
+            "[project]\nname = \"pkgdemo\"\nversion = \"0.1.0\"\nentry = \"src/main.vey\"\n\n" +
+            "[language]\nprofile = \"Default\"\n\n" +
+            "[build]\ntarget = \"executable\"\nconfiguration = \"Debug\"\nsources = [\"src\"]\n\n" +
+            "[dotnet]\ntarget_framework = \"" + targetFramework + "\"\n\n" +
+            "[compiler]\nformat_version = 1\n\n" +
+            "[dependencies]\n" + dependencies + "\n" +
+            "[packages]\nlocal = \"" + sourceDirectory.Replace("\\", "\\\\") + "\"\n";
+        File.WriteAllText(Path.Combine(project, "veyra.toml"), manifest);
+        return manifest;
+    }
+
+    [Fact]
+    public void BuiltInDotNetMetadataCompletionContinuesWithoutPackages()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text =
+                "using System.Numerics\n" +
+                "fn main() {\n" +
+                "    player = Vector2(1, 2)\n" +
+                "    player.\n" +
+                "}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            var memberLabels = Labels(features.Complete(path, OffsetOf(text, "player.", "player.".Length)));
+            Assert.Contains("X", memberLabels);
+            Assert.Contains("Y", memberLabels);
+            var typeLabels = Labels(features.Complete(path, OffsetOf(text, "Vector2(1, 2)", "Vector".Length)));
+            Assert.Contains("Vector2", typeLabels);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void NuGetPackagesResolveTransitiveReferencesFullyQualifiedNamesAndImport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-packages-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "pkgdemo");
+        var sourceDirectory = Path.Combine(root, "nuget-source");
+        var fixtureDirectory = Path.Combine(root, "fixtures");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(fixtureDirectory);
+        try
+        {
+            var alphaDll = BuildFixtureDll(fixtureDirectory, "Fixture.Alpha", """
+                namespace FixtureAlpha
+                {
+                    public class AlphaWidget
+                    {
+                        public int Value { get; set; }
+                        public AlphaWidget(int value) { Value = value; }
+                        public int Double() => Value * 2;
+                        public static AlphaWidget Create(int value) => new AlphaWidget(value);
+                    }
+                }
+                """);
+            var betaDll = BuildFixtureDll(fixtureDirectory, "Fixture.Beta", """
+                namespace FixtureBeta
+                {
+                    public static class BetaTool
+                    {
+                        public static string Kind = "beta";
+                        public static string Ping() => "pong";
+                    }
+                }
+                """);
+            CreateFixtureNupkg(sourceDirectory, "Fixture.Beta", "2.1.0", new[] { ("Fixture.Beta", betaDll) });
+            CreateFixtureNupkg(sourceDirectory, "Fixture.Alpha", "1.4.0", new[] { ("Fixture.Alpha", alphaDll) }, ("Fixture.Beta", "2.1.0"));
+            WritePackageManifest(project, "\"Fixture.Alpha\" = \"1.4.0\"", sourceDirectory);
+
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "import FixtureAlpha\n" +
+                "import FixtureBeta\n\n" +
+                "fn main() {\n" +
+                "    w = AlphaWidget(3)\n" +
+                "    w.\n" +
+                "    AlphaWidget.\n" +
+                "    FixtureAlpha.AlphaWidget.\n" +
+                "    BetaTool.Ping()\n" +
+                "    FixtureBeta.BetaTool.\n" +
+                "    Create(4)\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            var instanceLabels = Labels(features.Complete(path, OffsetOf(text, "w.", "w.".Length)));
+            Assert.Contains("Value", instanceLabels);
+            Assert.Contains("Double", instanceLabels);
+            Assert.Contains("Create", Labels(features.Complete(path, OffsetOf(text, "AlphaWidget.\n", "AlphaWidget.".Length))));
+            Assert.Contains("Create", Labels(features.Complete(path, OffsetOf(text, "FixtureAlpha.AlphaWidget.\n", "FixtureAlpha.AlphaWidget.".Length))));
+            Assert.Contains("Ping", Labels(features.Complete(path, OffsetOf(text, "FixtureBeta.BetaTool.\n", "FixtureBeta.BetaTool.".Length))));
+            Assert.Contains("Kind", Labels(features.Complete(path, OffsetOf(text, "FixtureBeta.BetaTool.\n", "FixtureBeta.BetaTool.".Length))));
+            // import-based static completion (Create is a static member of FixtureAlpha.AlphaWidget).
+            Assert.Contains("Create", Labels(features.Complete(path, OffsetOf(text, "Create(4)", "Cre".Length))));
+            Assert.Contains("static fn Create", HoverText(features.Hover(path, OffsetOf(text, "Create(4)", 1))));
+            Assert.DoesNotContain(workspace.GetSnapshot(path).ConfigurationDiagnostics, d => d.Code.StartsWith("VEY54", StringComparison.Ordinal));
+
+            var lockFile = PackageManager.LoadLock(project);
+            Assert.NotNull(lockFile);
+            Assert.Contains("Fixture.Alpha", lockFile!.Packages.Keys);
+            Assert.Contains("Fixture.Beta", lockFile.Packages.Keys);
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(snapshot.DependencyReferences, r => r.EndsWith("Fixture.Beta.dll", StringComparison.Ordinal));
+
+            // Remove dependencies from veyra.toml and add a different one; the LSP snapshot must refresh.
+            WritePackageManifest(project, "\"Fixture.Beta\" = \"2.1.0\"", sourceDirectory);
+            var refreshedLabels = Labels(features.Complete(path, OffsetOf(text, "FixtureBeta.BetaTool.\n", "FixtureBeta.BetaTool.".Length)));
+            Assert.Contains("Ping", refreshedLabels);
+            var afterRemoval = workspace.GetSnapshot(path);
+            Assert.Contains(afterRemoval.DependencyReferences, r => r.EndsWith("Fixture.Beta.dll", StringComparison.Ordinal));
+            Assert.DoesNotContain(afterRemoval.DependencyReferences, r => r.EndsWith("Fixture.Alpha.dll", StringComparison.Ordinal));
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* best effort */ } }
+    }
+
+    [Fact]
+    public void RaylibImportFullyQualifiedNamesHoverAndSignatureHelpUseRealMetadata()
+    {
+        var nupkg = FindRaylibPackage();
+        if (nupkg is null) return;
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-raylib-import-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "raydemo");
+        var sourceDirectory = Path.Combine(root, "nuget-source");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(sourceDirectory);
+        File.Copy(nupkg, Path.Combine(sourceDirectory, "Raylib-cs.8.1.0.nupkg"), overwrite: true);
+        try
+        {
+            WritePackageManifest(project, "\"Raylib-cs\" = \"8.1.0\"", sourceDirectory);
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "import Raylib_cs\n" +
+                "import System.Numerics\n\n" +
+                "fn main() {\n" +
+                "    InitWindow(1280, 720, \"Veyra\")\n" +
+                "    player = Vector2(640, 360)\n" +
+                "    DrawCircleV(player, 20, Color.White)\n" +
+                "    Raylib.\n" +
+                "    Raylib_cs.Raylib.\n" +
+                "    Color.\n" +
+                "    player.\n" +
+                "    CloseWindow()\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            var rayNamespaceLabels = Labels(features.Complete(path, OffsetOf(text, "Raylib.\n", "Raylib.".Length)));
+            Assert.Contains("InitWindow", rayNamespaceLabels);
+            Assert.Contains("DrawCircleV", rayNamespaceLabels);
+            var qualifiedLabels = Labels(features.Complete(path, OffsetOf(text, "Raylib_cs.Raylib.\n", "Raylib_cs.Raylib.".Length)));
+            Assert.Contains("InitWindow", qualifiedLabels);
+            Assert.Contains("DrawCircleV", qualifiedLabels);
+            Assert.Contains("White", Labels(features.Complete(path, OffsetOf(text, "Color.\n", "Color.".Length))));
+            var playerLabels = Labels(features.Complete(path, OffsetOf(text, "player.\n", "player.".Length)));
+            Assert.Contains("X", playerLabels);
+            Assert.Contains("Y", playerLabels);
+            Assert.Contains("InitWindow", Labels(features.Complete(path, OffsetOf(text, "InitWindow(1280", "Init".Length))));
+
+            var hover = HoverText(features.Hover(path, OffsetOf(text, "InitWindow", 1)));
+            Assert.Contains("static fn InitWindow(width: int, height: int, title: string) -> void", hover);
+            Assert.Contains("Initialize window and OpenGL context", hover);
+            var memberHover = HoverText(features.Hover(path, OffsetOf(text, "Color.White", "Color.".Length + 1)));
+            Assert.Contains("static field White: Color", memberHover);
+
+            var signatureOffset = OffsetOf(text, "DrawCircleV(player, 20, Color.White)", "DrawCircleV(player, ".Length);
+            var signatureHelp = JsonSerializer.SerializeToNode(features.SignatureHelp(path, signatureOffset), JsonRpcConnection.JsonOptions);
+            Assert.NotNull(signatureHelp);
+            var signatures = signatureHelp!["signatures"]!.AsArray();
+            Assert.NotEmpty(signatures);
+            Assert.Contains("DrawCircleV", signatures[0]!["label"]!.GetValue<string>());
+            Assert.True(signatures[0]!["parameters"]!.AsArray().Count >= 3);
+            Assert.Equal(1, signatureHelp["activeParameter"]!.GetValue<int>());
+            Assert.DoesNotContain(workspace.GetSnapshot(path).ConfigurationDiagnostics, d => d.Code.StartsWith("VEY54", StringComparison.Ordinal));
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* best effort */ } }
+    }
+
+    [Fact]
+    public void ExternalRestoreAfterFailedResolutionRefreshesLspReferencesAndDiagnostics()
+    {
+        var nupkg = FindRaylibPackage();
+        if (nupkg is null) return;
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-restore-refresh-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "demo");
+        var sourceDirectory = Path.Combine(root, "later");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            WritePackageManifest(project, "\"Raylib-cs\" = \"8.1.0\"", sourceDirectory);
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "import Raylib_cs\n" +
+                "fn main() {\n" +
+                "    InitWindow(1, 2, \"x\")\n" +
+                "    Color.\n" +
+                "}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            Assert.DoesNotContain("White", Labels(features.Complete(path, OffsetOf(text, "Color.\n", "Color.".Length))));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(snapshot.ConfigurationDiagnostics, d => d.Code == "VEY5402");
+            Assert.Contains(snapshot.ConfigurationDiagnostics, d => d.Message.Contains("veyra restore"));
+            Assert.Empty(snapshot.DependencyReferences);
+
+            Directory.CreateDirectory(sourceDirectory);
+            File.Copy(nupkg, Path.Combine(sourceDirectory, "Raylib-cs.8.1.0.nupkg"), overwrite: true);
+            Directory.SetCurrentDirectory(project);
+            var restore = RunCli("restore");
+            Assert.True(restore.ExitCode == 0, restore.Err);
+            Directory.SetCurrentDirectory(originalCwd);
+            Assert.True(File.Exists(Path.Combine(project, "veyra.lock.json")));
+
+            // Do not edit or reopen the source document: the snapshot must observe the restored lock/assets.
+            Assert.Contains("White", Labels(features.Complete(path, OffsetOf(text, "Color.\n", "Color.".Length))));
+            Assert.Contains("Initialize window and OpenGL context", HoverText(features.Hover(path, OffsetOf(text, "InitWindow", 1))));
+            var refreshed = workspace.GetSnapshot(path);
+            Assert.NotEqual(snapshot.Key, refreshed.Key);
+            Assert.Contains(refreshed.DependencyReferences, r => r.EndsWith("Raylib-cs.dll", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void PackageSelectionUsesTargetFrameworkAssetsAndRefreshesWhenTargetChanges()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-tfm-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "tfmapp");
+        var sourceDirectory = Path.Combine(root, "nuget-source");
+        var fixtureDirectory = Path.Combine(root, "fixtures");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(fixtureDirectory);
+        try
+        {
+            var net8Dll = BuildFixtureDll(fixtureDirectory, "TfmProbe", """
+                namespace TfmProbe { public static class LegacyOnly { public static int Legacy() => 1; } }
+                """);
+            var net10Directory = Path.Combine(fixtureDirectory, "net10");
+            Directory.CreateDirectory(net10Directory);
+            var net10Dll = BuildFixtureDll(net10Directory, "TfmProbe", """
+                namespace TfmProbe { public static class ModernOnly { public static int Modern() => 2; } }
+                """);
+            CreateRawFixtureNupkg(sourceDirectory, "Tfm.Package", "1.0.0", new[]
+            {
+                ("lib/net8.0/TfmProbe.dll", net8Dll),
+                ("lib/net10.0/TfmProbe.dll", net10Dll),
+            });
+            WritePackageManifest(project, "\"Tfm.Package\" = \"1.0.0\"", sourceDirectory, "net10.0");
+            var path = Path.Combine(project, "src", "main.vey");
+            var text = "import TfmProbe\nfn main() {\n    ModernOnly.\n}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            Assert.Contains("Modern", Labels(features.Complete(path, OffsetOf(text, "ModernOnly.\n", "ModernOnly.".Length))));
+            var net10Snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(net10Snapshot.DependencyReferences, r => r.Replace('\\', '/').EndsWith("lib/net10.0/TfmProbe.dll", StringComparison.Ordinal));
+
+            // Change target framework in veyra.toml: the selected asset and snapshot must update.
+            WritePackageManifest(project, "\"Tfm.Package\" = \"1.0.0\"", sourceDirectory, "net8.0");
+            var net8Text = "import TfmProbe\nfn main() {\n    LegacyOnly.\n}\n";
+            File.WriteAllText(path, net8Text);
+            workspace.Open(new Uri(path).AbsoluteUri, path, net8Text, 2);
+            Assert.Contains("Legacy", Labels(features.Complete(path, OffsetOf(net8Text, "LegacyOnly.\n", "LegacyOnly.".Length))));
+            var net8Snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(net8Snapshot.DependencyReferences, r => r.Replace('\\', '/').EndsWith("lib/net8.0/TfmProbe.dll", StringComparison.Ordinal));
+            Assert.NotEqual(net10Snapshot.Key, net8Snapshot.Key);
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* best effort */ } }
+    }
+
+    [Fact]
+    public void MissingPackagePublishesActionableDiagnosticsWithoutBreakingBuiltInCompletion()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-missing-package-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "demo");
+        var sourceDirectory = Path.Combine(root, "empty-source");
+        var fixtureDirectory = Path.Combine(root, "fixtures");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(sourceDirectory);
+        Directory.CreateDirectory(fixtureDirectory);
+        try
+        {
+            WritePackageManifest(project, "\"No.Such.Package\" = \"1.0.0\"", sourceDirectory);
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "using System.Numerics\n" +
+                "fn main() {\n" +
+                "    player = Vector2(1, 2)\n" +
+                "    player.\n" +
+                "}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            Assert.Contains("X", Labels(features.Complete(path, OffsetOf(text, "player.", "player.".Length))));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(snapshot.ConfigurationDiagnostics, d => d.Code == "VEY5402" && d.Message.Contains("No.Such.Package"));
+            Assert.Contains(snapshot.ConfigurationDiagnostics, d => d.Message.Contains("veyra restore"));
+        }
+        finally { try { Directory.Delete(root, true); } catch { /* best effort */ } }
     }
 
     [Fact]

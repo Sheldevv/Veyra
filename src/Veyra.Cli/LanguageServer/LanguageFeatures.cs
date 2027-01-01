@@ -427,7 +427,6 @@ public sealed partial class LanguageFeatures
         else if (model is not null)
         {
             var receiverType = ResolveReceiverTypeAt(snapshot, path, offset, receiver, lastSegment);
-            try { File.AppendAllText("/tmp/lspdebug.log", $"  receiverType={receiverType?.GetType().Name ?? "null"} display={receiverType?.DisplayName} csharp={(receiverType as ExternalType)?.CSharpName} info={(receiverType is ExternalType et ? snapshot.Model?.Metadata?.FindTypeByCSharpName(et)?.DisplayName : null)}\n"); } catch { }
             if (receiverType is ClassType ct) owner = ct.Symbol;
             else if (receiverType is StructType st) owner = st.Symbol;
             else if (receiverType is EnumType et)
@@ -1106,7 +1105,7 @@ public sealed partial class LanguageFeatures
             var dot = callee.LastIndexOf('.');
             var lastSegment = dot >= 0 ? callee[(dot + 1)..] : callee;
             var activeIncomplete = CountTopLevelCommas(prefix[(open + 1)..]);
-            return BuildSignatureHelp(snapshot, actual, lastSegment, activeIncomplete, callee);
+            return BuildSignatureHelp(snapshot, actual, offset, lastSegment, activeIncomplete, callee);
         }
         var openParen = FindOpenParenForCall(text, call);
         if (openParen < 0) return null;
@@ -1118,10 +1117,10 @@ public sealed partial class LanguageFeatures
             _ => null,
         };
         if (calleeName is null) return null;
-        return BuildSignatureHelp(snapshot, actual, calleeName, active, call.Callee.Span.FilePath == actual ? text[call.Callee.Span.Start..Math.Min(text.Length, call.Callee.Span.End)] : calleeName);
+        return BuildSignatureHelp(snapshot, actual, offset, calleeName, active, call.Callee.Span.FilePath == actual ? text[call.Callee.Span.Start..Math.Min(text.Length, call.Callee.Span.End)] : calleeName);
     }
 
-    private object? BuildSignatureHelp(AnalysisSnapshot snapshot, string actual, string name, int activeParameter, string calleeText)
+    private object? BuildSignatureHelp(AnalysisSnapshot snapshot, string actual, int offset, string name, int activeParameter, string calleeText)
     {
         var parameters = new List<string>();
         string label;
@@ -1183,7 +1182,7 @@ public sealed partial class LanguageFeatures
         }
         else
         {
-            return null;
+            return BuildExternalSignatureHelp(snapshot, actual, offset, name, activeParameter, calleeText);
         }
         if (activeParameter < 0) activeParameter = 0;
         if (parameters.Count > 0 && activeParameter >= parameters.Count) activeParameter = parameters.Count - 1;
@@ -1198,6 +1197,67 @@ public sealed partial class LanguageFeatures
                 },
             },
             activeSignature = 0,
+            activeParameter,
+        };
+    }
+
+    private object? BuildExternalSignatureHelp(AnalysisSnapshot snapshot, string actual, int offset, string name, int activeParameter, string calleeText)
+    {
+        var resolver = snapshot.Model?.Metadata;
+        if (resolver is null) return null;
+        var methods = new List<ExternalMethodInfo>();
+        var dot = calleeText.LastIndexOf('.');
+        if (dot > 0)
+        {
+            var receiver = calleeText[..dot].Trim();
+            var expanded = ExpandReceiverAlias(snapshot, receiver, out var alias);
+            if (alias is { IsStd: true }) return null;
+            var typeInfo = FindExternalType(snapshot, expanded);
+            if (typeInfo is not null)
+            {
+                methods.AddRange(resolver.FindMethods(typeInfo, name, staticOnly: true));
+            }
+            else
+            {
+                var receiverType = ResolveReceiverTypeAt(snapshot, actual, offset, expanded, receiver.Split('.').Last());
+                if (receiverType is ExternalType external && resolver.FindTypeByCSharpName(external) is { } instanceInfo)
+                {
+                    methods.AddRange(resolver.FindMethods(instanceInfo, name, staticOnly: false).Where(m => !m.IsStatic));
+                }
+            }
+        }
+        else
+        {
+            foreach (var ns in ExternalSearchNamespaces(snapshot).Distinct(StringComparer.Ordinal))
+            {
+                foreach (var type in resolver.FindTypesInNamespace(ns))
+                    methods.AddRange(resolver.FindMethods(type, name, staticOnly: true));
+            }
+        }
+        methods = methods
+            .GroupBy(m => ExternalMethodSignature(m, m.IsStatic), StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderBy(m => Math.Abs(m.Parameters.Count - (activeParameter + 1)))
+            .ToList();
+        if (methods.Count == 0) return null;
+        if (activeParameter < 0) activeParameter = 0;
+        var signatures = methods.Select(method =>
+        {
+            var parameters = method.Parameters.Select(p => $"{p.Name}: {p.VeyraType.DisplayName}" +
+                (p.HasDefault ? " = ..." : "")).ToList();
+            return new
+            {
+                label = ExternalMethodSignature(method, method.IsStatic),
+                parameters = parameters.Select(p => new { label = p }).ToArray(),
+            };
+        }).ToArray();
+        var activeSignature = 0;
+        var activeParameters = methods[0].Parameters.Count;
+        if (activeParameters > 0 && activeParameter >= activeParameters) activeParameter = activeParameters - 1;
+        return new
+        {
+            signatures,
+            activeSignature,
             activeParameter,
         };
     }

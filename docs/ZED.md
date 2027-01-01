@@ -60,6 +60,16 @@ extension registry requires a full commit SHA. Before submitting:
 - The launch contract was inspected and covered by Rust unit tests in `src/lib.rs`; the LSP
   it launches (`veyra lsp`) is tested separately over real stdio.
 
+## Package dependencies
+
+The Zed extension launches the shared `veyra lsp` server, so NuGet dependencies declared in
+`veyra.toml`—including Raylib-cs, transitive packages and arbitrary compatible packages—use
+the same restore, target-framework asset selection and metadata pipeline as `veyra build`.
+IntelliSense refreshes after `veyra restore`, manifest/lock edits or restored package asset
+changes; missing or unrestored packages appear as `VEY54xx` diagnostics. No manual DLL paths
+or Zed-specific package configuration are needed beyond a restored project (or letting the
+server perform the initial restore).
+
 ## Limitations
 
 - The Rust extension WASM was **not compiled** and the extension was **not installed or run

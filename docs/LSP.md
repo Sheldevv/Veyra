@@ -32,15 +32,31 @@ when no root is supplied.
 - Debounced, version-checked `textDocument/publishDiagnostics` notifications sent on stdout;
   logs go to stderr.
 - Completion (locals, parameters, members, static members, enum variants, keywords, std
-  functions, `using` namespaces and standard modules), hover, go to definition, find
-  references, prepare rename/rename, signature help, document symbols, formatting, range
-  formatting, semantic tokens (full and range).
+  functions, `using`/`import` namespaces and standard modules), hover, go to definition, find
+  references, prepare rename/rename, signature help (including .NET metadata methods),
+  document symbols, formatting, range formatting, semantic tokens (full and range).
+- NuGet-backed completion, hover, signature help, type/member resolution and diagnostics for
+  package namespaces imported with `import`, `using`, namespace aliases, or written as fully
+  qualified names (for example `Raylib_cs.Color` and `Raylib.InitWindow`).
 - `$/cancelRequest` cancels an in-flight request and returns JSON-RPC error `-32800`
   (`RequestCancelled`) when cancellation wins; completed requests may already have responded.
 - `workspace/didChangeWatchedFiles` and `workspace/didChangeConfiguration` invalidate cached
   workspace analysis.
-- Project dependencies are resolved via the same package restore path as `veyra build`;
-  manifest and dependency restore diagnostics are published with the document diagnostics.
+- Project dependencies are resolved via the same `PackageManager` path as `veyra build` and
+  `veyra check`. Restore follows transitive `.nuspec` dependencies compatible with the
+  project's `target_framework`, selects `ref/`/`lib/` compile assets and `runtimes/<rid>/`
+  runtime assets, reuses the NuGet global package cache, and pins results in
+  `veyra.lock.json`.
+- Workspace snapshots include a dependency fingerprint derived from the manifest, lock file
+  and restored assembly files. Opening an unrestored project triggers one restore; a lock,
+  manifest or package asset change—including an external `veyra restore`—creates a fresh
+  snapshot on the next request without repeated restores per keystroke. Roslyn metadata
+  compilations are cached by reference paths and file stamps.
+- Manifest and dependency restore diagnostics are published with document diagnostics:
+  `VEY5401`/`VEY5402` identify failed or missing packages, `VEY5403` reports missing restored
+  files, `VEY5404` reports a transitive version-range mismatch and `VEY5405` points to
+  `veyra restore`. Dependency resolution summaries and errors are also written to stderr with
+  the `[veyra-lsp]` prefix.
 
 ## Protocol behavior
 
@@ -81,12 +97,19 @@ vim.lsp.start({
 - If the server starts but reports initialization failures, check the stderr log lines prefixed
   `[veyra-lsp]` and any `error VEY5010` message.
 - If completions for packages are missing, ensure the project has a `veyra.toml` and run
-  `veyra restore` (or let the server restore once); check published diagnostics for `VEY54xx`.
+  `veyra restore` (or let the server restore once); check published diagnostics for `VEY54xx`
+  and stderr for `[veyra-lsp] project ... package reference(s)` lines. Confirm the package
+  source is reachable or present under `NUGET_PACKAGES`/`~/.nuget/packages`, and check the
+  target framework has a compatible `ref/` or `lib/` asset. Restored assets refresh
+  automatically after `veyra restore`, manifest edits or lock changes.
 
 ## Validation scope
 
 Automated tests cover in-process language features, a real stdio process for both the
 compatibility executable and `veyra lsp`, initialize/shutdown/exit, malformed JSON, unknown
-methods, document changes, `using` diagnostics and `using`/std completion. The VS Code
-extension is packaged and inspected; it was not activated inside a running VS Code desktop
-window in this environment; the framework-dependent server and runtime detection were validated outside VS Code.
+methods, document changes, `using` diagnostics and `using`/std completion, built-in .NET
+metadata, real Raylib-cs completion/hover/signature help with `import`, `using` and fully
+qualified names, arbitrary and transitive fixture NuGet packages, external restore refresh
+and missing-package diagnostics. The VS Code extension is packaged and inspected; its
+extracted framework-dependent server is exercised through a real stdio LSP client, but the
+extension was not activated inside a running VS Code desktop window in this environment.

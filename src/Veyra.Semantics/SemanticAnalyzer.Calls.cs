@@ -528,9 +528,10 @@ public sealed partial class SemanticAnalyzer
     private bool TryCheckUsingNamespaceFunctionCall(CallExpression call, IdentifierExpression id, out VeyraType result)
     {
         result = ErrorType.Instance;
-        if (_usingDotNetNamespaces.Count == 0) return false;
+        var dotNetNamespaces = _usingDotNetNamespaces.Concat(_model.DotNetNamespaces).Distinct(StringComparer.Ordinal).ToList();
+        if (dotNetNamespaces.Count == 0) return false;
         var matches = new List<ExternalMethodInfo>();
-        foreach (var ns in _usingDotNetNamespaces)
+        foreach (var ns in dotNetNamespaces)
         {
             foreach (var type in _metadata.FindTypesInNamespace(ns))
                 matches.AddRange(_metadata.FindMethods(type, id.Name, staticOnly: true));

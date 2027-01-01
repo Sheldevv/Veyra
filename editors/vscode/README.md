@@ -40,8 +40,9 @@ self-contained `veyra` / `veyra.exe`.
 - Language Server Protocol support:
   - live diagnostics from the Veyra compiler frontend,
   - context-aware completion (locals, parameters, members, static members, enum variants,
-    keywords and std functions),
-  - hover with signatures and types,
+    keywords, std functions and restored NuGet package APIs),
+  - hover with signatures and types (including XML documentation from NuGet packages),
+  - package-aware workspace refresh after `veyra restore`, `veyra.toml` edits or lock changes,
   - go to definition and find references across project files,
   - semantic rename, signature help and document symbols,
   - document formatting that uses the same formatter as `veyra format`,
@@ -100,6 +101,14 @@ build can also find a development checkout automatically.
   platform archive from the release page.
 - **No diagnostics for a project** — make sure the folder has a `veyra.toml` and that `.vey`
   files are under `[build] sources`. Open files are analyzed even without a project.
+- **NuGet package APIs missing from completion/hover** — check that the package is declared
+  in `veyra.toml`, that `veyra restore` succeeds, and that the package has a compatible
+  target-framework asset. The language server restores missing packages on open and refreshes
+  automatically after manifest, lock or restored package changes; check the **Veyra** output
+  channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5405`.
+- **Raylib-cs IntelliSense** — use `import Raylib_cs` or `using Raylib_cs` for unqualified
+  APIs, or qualify names such as `Raylib.InitWindow(...)` and `Raylib_cs.Color.White`.
+  `Color.`, `player.`, `Raylib.` and `Raylib_cs.Raylib.` provide completion after restore.
 - **Missing .NET SDK when running or publishing** — install the .NET SDK 10.0 or run
   `veyra dotnet install`. The CLI binary itself does not need .NET.
 - **Assets not found in the editor or program** — add `[assets]` to `veyra.toml`, check the

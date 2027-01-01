@@ -459,6 +459,7 @@ public sealed class LspServer
             try
             {
                 var local = new Uri(uri).LocalPath;
+                local = NormalizeFileUriLocalPath(local, OperatingSystem.IsWindows());
                 return Path.GetFullPath(local);
             }
             catch
@@ -467,6 +468,22 @@ public sealed class LspServer
             }
         }
         return uri;
+    }
+
+    /// <summary>
+    /// VS Code writes Windows file URIs with an encoded drive colon, for example
+    /// <c>file:///c%3A/Users/me/project</c>. <see cref="Uri.LocalPath"/> can return
+    /// <c>/c:/Users/me/project</c> for that form, so remove the leading separator before
+    /// resolving it against the Windows file system.
+    /// </summary>
+    internal static string NormalizeFileUriLocalPath(string localPath, bool windows)
+    {
+        if (windows && localPath.Length >= 3 && localPath[0] is '/' or '\\' &&
+            char.IsAsciiLetter(localPath[1]) && localPath[2] == ':')
+        {
+            return localPath[1..];
+        }
+        return localPath;
     }
 
     private static LspPosition ParsePosition(JsonObject node) =>

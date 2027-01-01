@@ -49,6 +49,11 @@ when no root is supplied.
   absent. Restore follows transitive `.nuspec` dependencies compatible with the project's
   `target_framework`, selects `ref/`/`lib/` compile assets and `runtimes/<rid>/` runtime
   assets, reuses the NuGet global package cache, and pins results in `veyra.lock.json`.
+- Windows VS Code file URIs encode the drive colon (`file:///c%3A/Users/...`); the server
+  normalizes that form to a normal drive path before finding the workspace root, manifest,
+  lock file, assets file and package directories. Restored compile assets are resolved from
+  the `packageFolders` entries in `obj/project.assets.json`, including project-local package
+  directories, and relative lock assembly paths are resolved against the project root.
 - Workspace snapshots include a dependency fingerprint derived from the manifest, lock file,
   `obj/project.assets.json` and restored assembly files. Opening an unrestored project
   triggers one restore; a lock, manifest, assets-file or package asset change—including an
@@ -102,10 +107,12 @@ vim.lsp.start({
 - If completions for packages are missing, ensure the project has a `veyra.toml` and run
   `veyra restore` (or let the server restore once); check published diagnostics for `VEY54xx`
   and stderr for `[veyra-lsp]` lines. Startup logs report the server version, executable,
-  assembly hash/path, workspace/project root, manifest path, target framework, restore status,
-  `obj/project.assets.json` path, resolved reference count, resolved assembly names/paths
-  (for example `Raylib-cs.dll`), and whether the `Raylib_cs` namespace was discovered in
-  metadata. The VS Code extension's output channel also logs the extension version/path and
+  assembly hash/path, workspace/project root, manifest path, target framework, lock file
+  path, `obj/project.assets.json` path, `packageFolders`, restore status and reference
+  source, resolved reference count, lock/assets/resolved assembly names and paths (for
+  example `Raylib-cs.dll`), which assemblies were actually loaded into the metadata resolver,
+  namespaces indexed from each package assembly, and whether the `Raylib_cs` namespace was
+  discovered in metadata. The VS Code extension's output channel also logs the extension version/path and
   the selected/bundled server SHA-256. Confirm the package source is reachable or present
   under `NUGET_PACKAGES`/`~/.nuget/packages`, and check the target framework has a compatible
   `ref/` or `lib/` asset. Restored assets refresh automatically after `veyra restore`,
@@ -121,9 +128,10 @@ compatibility executable and `veyra lsp`, initialize/shutdown/exit, malformed JS
 methods, document changes, `using` diagnostics and `using`/std completion, built-in .NET
 metadata, real Raylib-cs completion/hover/signature help with `import`, `using` and fully
 qualified names, the exact Raylib-cs reproduction with zero semantic diagnostics, direct
-`obj/project.assets.json` resolution without a lock file, target-framework/asset refresh,
-arbitrary and transitive fixture NuGet packages, external restore refresh and missing-package
-diagnostics. The VS Code extension is packaged and inspected; its extracted
+`obj/project.assets.json` resolution without a lock file, project-local package folders with
+realistic lock and assets files, target-framework/asset refresh, arbitrary and transitive
+fixture NuGet packages, Windows VS Code encoded-drive URI normalization, external restore
+refresh and missing-package diagnostics. The VS Code extension is packaged and inspected; its extracted
 framework-dependent server is exercised through a real stdio LSP client (including Raylib
 completion on the exact reproduction), but the extension was not activated inside a running
 VS Code desktop window in this environment.

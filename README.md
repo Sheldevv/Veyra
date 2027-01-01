@@ -472,7 +472,10 @@ constraints, resolved version, SHA-256 for downloaded `.nupkg` files, assembly p
 native asset paths), and referenced during compilation and language-server analysis. Restore
 writes `obj/project.assets.json` with the selected target-framework compile/native assets;
 the compiler and LSP read restored compile assets from that file (including restored projects
-without a Veyra lock file) and fall back to the lock when assets are not present. Restore
+without a Veyra lock file), honor the file's `packageFolders` entries (including project-local
+package directories) and fall back to the lock when assets are not present. On Windows, the
+LSP normalizes VS Code's encoded-drive file URIs (`file:///c%3A/...`) so the workspace root,
+manifest, lock, assets and package paths resolve correctly. Restore
 follows transitive dependencies from `.nuspec` dependency groups compatible with
 `[dotnet] target_framework`, selects compile assets from `ref/` or `lib/` plus
 runtime-specific managed assets under `runtimes/<rid>/lib/`, and falls back to the NuGet

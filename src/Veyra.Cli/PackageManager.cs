@@ -38,6 +38,15 @@ public sealed class DependencyResolution
     public List<Diagnostic> Diagnostics { get; init; } = new();
     public string Fingerprint { get; init; } = "";
     public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
+    /// <summary>Package roots read from <c>obj/project.assets.json</c>, resolved against the project directory.</summary>
+    public List<string> PackageFolders { get; init; } = new();
+    /// <summary>Assemblies recorded in <c>veyra.lock.json</c>, resolved against the project directory.</summary>
+    public List<string> LockAssemblies { get; init; } = new();
+    /// <summary>Compile assemblies selected from <c>obj/project.assets.json</c>.</summary>
+    public List<string> AssetsCompileAssemblies { get; init; } = new();
+    /// <summary>Which dependency source supplied the references: <c>project.assets.json</c>, <c>veyra.lock.json</c>, or <c>restore</c>.</summary>
+    public string ReferenceSource { get; init; } = "";
+    public string? AssetsTarget { get; init; }
     internal List<FileStamp> FileStamps { get; init; } = new();
 }
 
@@ -49,6 +58,8 @@ internal sealed class ProjectAssetsInfo
     public List<(string Path, string Rid)> NativeAssets { get; } = new();
     public List<Diagnostic> Diagnostics { get; } = new();
     public List<FileStamp> FileStamps { get; } = new();
+    public List<string> PackageFolders { get; } = new();
+    public string? SelectedTarget { get; set; }
 }
 
 /// <summary>
@@ -159,6 +170,11 @@ public static class PackageManager
         var bag = new DiagnosticBag();
         List<string> references;
         var fileStamps = new List<FileStamp>();
+        var packageFolders = new List<string>();
+        var lockAssemblies = ResolveLockAssemblies(directory, existingLock);
+        var assetsCompileAssemblies = new List<string>();
+        var referenceSource = "";
+        string? assetsTarget = null;
 
         // A restored NuGet assets file is authoritative for compile-time assets.
         if (!force && TryReadProjectAssets(directory, manifest, out var assetsInfo, requireMatchingDependencies: true))
@@ -166,16 +182,22 @@ public static class PackageManager
             references = assetsInfo.CompileAssemblies;
             bag.AddRange(assetsInfo.Diagnostics);
             fileStamps = assetsInfo.FileStamps;
+            packageFolders.AddRange(assetsInfo.PackageFolders);
+            assetsCompileAssemblies.AddRange(assetsInfo.CompileAssemblies);
+            referenceSource = "project.assets.json";
+            assetsTarget = assetsInfo.SelectedTarget;
         }
         else
         {
             if (force || NeedsRestore(directory, manifest, existingLock))
             {
                 references = RestoreCore(directory, manifest, bag, update: force);
+                referenceSource = "restore";
             }
             else
             {
                 references = CollectAssemblies(directory, existingLock!, bag);
+                referenceSource = existingLock is null ? "none" : "veyra.lock.json";
                 if (existingLock is not null && !File.Exists(assetsPath))
                 {
                     try { WriteProjectAssets(directory, manifest, existingLock); }
@@ -189,6 +211,12 @@ public static class PackageManager
                 references = refreshedAssets.CompileAssemblies;
                 bag.AddRange(refreshedAssets.Diagnostics);
                 fileStamps = refreshedAssets.FileStamps;
+                packageFolders.Clear();
+                packageFolders.AddRange(refreshedAssets.PackageFolders);
+                assetsCompileAssemblies.Clear();
+                assetsCompileAssemblies.AddRange(refreshedAssets.CompileAssemblies);
+                referenceSource = "project.assets.json";
+                assetsTarget = refreshedAssets.SelectedTarget;
             }
             else
             {
@@ -197,6 +225,9 @@ public static class PackageManager
         }
 
         var refreshedLock = LoadLock(directory);
+        lockAssemblies = ResolveLockAssemblies(directory, refreshedLock ?? existingLock);
+        if (packageFolders.Count == 0)
+            packageFolders.AddRange(ReadPackageFolders(directory));
         var newStateKey = BuildStateKey(directory, manifestStamp, refreshedLock, GetFileState(assetsPath));
         var fingerprint = ComputeResolutionFingerprint(newStateKey, references, fileStamps);
         var resolution = new DependencyResolution
@@ -204,6 +235,11 @@ public static class PackageManager
             References = references,
             Diagnostics = bag.Items.ToList(),
             Fingerprint = fingerprint,
+            PackageFolders = packageFolders,
+            LockAssemblies = lockAssemblies,
+            AssetsCompileAssemblies = assetsCompileAssemblies,
+            ReferenceSource = referenceSource,
+            AssetsTarget = assetsTarget,
             FileStamps = fileStamps,
         };
         lock (CacheGate)
@@ -1249,6 +1285,7 @@ public static class PackageManager
                 }
             }
             if (selectedTargetKey is null) return false;
+            resultInfo.SelectedTarget = selectedTargetKey;
             if (requireMatchingDependencies && !ProjectAssetsDependenciesMatch(root, manifest, targetFramework)) return false;
             if (selectedTarget.ValueKind != JsonValueKind.Object) return false;
 
@@ -1264,22 +1301,13 @@ public static class PackageManager
                     libraries[library.Name] = path;
                 }
             }
-            var packageFolders = new List<string>();
-            if (root.TryGetProperty("packageFolders", out var foldersElement) && foldersElement.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var folder in foldersElement.EnumerateObject())
-                {
-                    var value = folder.Name.Trim();
-                    if (value.Length == 0) continue;
-                    var full = Path.IsPathRooted(value) ? value : Path.GetFullPath(Path.Combine(projectDirectory, value));
-                    if (!packageFolders.Contains(full, StringComparer.Ordinal)) packageFolders.Add(full);
-                }
-            }
+            var packageFolders = CollectPackageFolders(root, projectDirectory);
             if (packageFolders.Count == 0)
             {
                 packageFolders.Add(GlobalPackagesRoot());
                 packageFolders.Add(Path.Combine(projectDirectory, PackagesDirectoryName));
             }
+            resultInfo.PackageFolders.AddRange(packageFolders);
 
             void Track(string path)
             {
@@ -1598,6 +1626,72 @@ public static class PackageManager
                 if (!parts[1].Equals(rid, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!parts[2].Equals("native", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!result.Contains(candidate, StringComparer.Ordinal)) result.Add(candidate);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Returns the package roots declared by <c>obj/project.assets.json</c>, resolved against the project directory.</summary>
+    public static List<string> ReadPackageFolders(string projectDirectory)
+    {
+        var directory = NormalizeDirectory(projectDirectory);
+        var assetsPath = GetProjectAssetsPath(directory);
+        if (!File.Exists(assetsPath)) return new List<string>();
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(assetsPath));
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return new List<string>();
+            return CollectPackageFolders(document.RootElement, directory);
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    private static List<string> CollectPackageFolders(JsonElement root, string projectDirectory)
+    {
+        var packageFolders = new List<string>();
+        if (!root.TryGetProperty("packageFolders", out var foldersElement) || foldersElement.ValueKind != JsonValueKind.Object)
+            return packageFolders;
+        foreach (var folder in foldersElement.EnumerateObject())
+        {
+            var value = folder.Name.Trim();
+            if (value.Length == 0) continue;
+            string full;
+            try
+            {
+                full = Path.IsPathRooted(value)
+                    ? Path.GetFullPath(value)
+                    : Path.GetFullPath(Path.Combine(projectDirectory, value.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)));
+            }
+            catch
+            {
+                continue;
+            }
+            if (!packageFolders.Contains(full, StringComparer.Ordinal)) packageFolders.Add(full);
+        }
+        return packageFolders;
+    }
+
+    private static List<string> ResolveLockAssemblies(string projectDirectory, PackageLock? lockFile)
+    {
+        var result = new List<string>();
+        if (lockFile is null) return result;
+        foreach (var package in lockFile.Packages.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var relative in package.Value.Assemblies)
+            {
+                if (string.IsNullOrWhiteSpace(relative)) continue;
+                try
+                {
+                    var full = Path.GetFullPath(Path.Combine(projectDirectory, relative.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)));
+                    if (!result.Contains(full, StringComparer.Ordinal)) result.Add(full);
+                }
+                catch
+                {
+                    // Ignore malformed lock entries while logging resolution details.
+                }
             }
         }
         return result;

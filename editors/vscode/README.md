@@ -108,9 +108,12 @@ build can also find a development checkout automatically.
   manifest, lock, `obj/project.assets.json` or restored package changes; check the **Veyra**
   output channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5406`.
   The output channel also logs the extension version/path, the selected server path and its
-  SHA-256 hash, workspace root, manifest path, target framework, restore status, reference
-  count, resolved assembly paths (for example `Raylib-cs.dll`), and whether the
-  `Raylib_cs` namespace was discovered in metadata.
+  SHA-256 hash, workspace root, manifest/lock/assets paths, target framework, package folders,
+  restore status/reference source, reference count, resolved assembly paths (for example
+  `Raylib-cs.dll`), which assemblies were loaded into the metadata resolver, namespaces
+  indexed from each package assembly, and whether the `Raylib_cs` namespace was discovered in
+  metadata. On Windows, encoded-drive file URIs from VS Code (`file:///c%3A/...`) are
+  normalized so project files and project-local package folders are found.
 - **Old Veyra 1.1.0 extension still shows the same errors after downloading the updated
   VSIX** — VS Code keeps an already-installed extension until it is replaced. Uninstall
   `veyra.veyra-language`, reload VS Code, and install the new VSIX, or run

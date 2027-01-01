@@ -437,6 +437,19 @@ public sealed class VeyraWorkspace
             {
                 if (model?.Metadata is { } metadata)
                 {
+                    _log.WriteLine($"[veyra-lsp] metadata references loaded: {metadata.LoadedReferencePaths.Count} (external: {metadata.LoadedExternalReferencePaths.Count})");
+                    foreach (var reference in dependencyReferences)
+                    {
+                        var fileName = Path.GetFileName(reference);
+                        var loaded = metadata.IsReferenceLoaded(reference);
+                        _log.WriteLine($"[veyra-lsp] metadata assembly: {fileName} loaded={(loaded ? "yes" : "no")} -> {reference}");
+                        if (loaded)
+                        {
+                            var assemblyNamespaces = metadata.GetNamespacesForReference(reference);
+                            _log.WriteLine($"[veyra-lsp] metadata namespaces from {fileName}: {assemblyNamespaces.Count}" +
+                                (assemblyNamespaces.Count == 0 ? "" : $" [{string.Join(", ", assemblyNamespaces)}]"));
+                        }
+                    }
                     var metadataNamespaces = metadata.GetAllNamespaces();
                     var raylibNamespace = metadataNamespaces.Contains("Raylib_cs", StringComparer.Ordinal);
                     var nonSystem = metadataNamespaces
@@ -521,6 +534,31 @@ public sealed class VeyraWorkspace
         var lockPath = Path.Combine(projectDirectory, PackageManager.LockFileName);
         _log.WriteLine($"[veyra-lsp] nuget assets: {assetsPath} ({(File.Exists(assetsPath) ? "found" : "missing")})");
         _log.WriteLine($"[veyra-lsp] lock file: {lockPath} ({(File.Exists(lockPath) ? "found" : "missing")})");
+        var packageFolders = resolution?.PackageFolders ?? PackageManager.ReadPackageFolders(projectDirectory);
+        _log.WriteLine("[veyra-lsp] package folders: " + (packageFolders.Count == 0 ? "<none>" : string.Join(", ", packageFolders)));
+        if (resolution is not null)
+        {
+            _log.WriteLine($"[veyra-lsp] assets target: {resolution.AssetsTarget ?? "<none>"}");
+            _log.WriteLine($"[veyra-lsp] reference source: {(resolution.ReferenceSource.Length == 0 ? "<none>" : resolution.ReferenceSource)}");
+            if (resolution.LockAssemblies.Count == 0)
+            {
+                _log.WriteLine("[veyra-lsp] lock assemblies: <none>");
+            }
+            else
+            {
+                foreach (var assembly in resolution.LockAssemblies)
+                    _log.WriteLine($"[veyra-lsp] lock assembly: {assembly} ({(File.Exists(assembly) ? "exists" : "missing")})");
+            }
+            if (resolution.AssetsCompileAssemblies.Count == 0)
+            {
+                _log.WriteLine("[veyra-lsp] assets compile assemblies: <none>");
+            }
+            else
+            {
+                foreach (var assembly in resolution.AssetsCompileAssemblies)
+                    _log.WriteLine($"[veyra-lsp] assets compile assembly: {assembly} ({(File.Exists(assembly) ? "exists" : "missing")})");
+            }
+        }
         if (manifest.Dependencies.Count == 0)
         {
             _log.WriteLine("[veyra-lsp] restore status: not required (no declared dependencies)");

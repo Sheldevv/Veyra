@@ -117,13 +117,26 @@ internal sealed class FileXmlDocumentationProvider : DocumentationProvider
 /// <summary>Resolves .NET types and members from metadata using Roslyn.</summary>
 public sealed class DotNetMetadataResolver
 {
+    private sealed record CachedMetadataCompilation(
+        CSharpCompilation Compilation,
+        IReadOnlyList<string> LoadedPaths,
+        IReadOnlyList<string> LoadedExtraPaths,
+        IReadOnlyDictionary<string, MetadataReference> ExternalReferences);
+
     private static readonly object CompilationCacheGate = new();
-    private static readonly Dictionary<string, CSharpCompilation> CompilationCache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, CachedMetadataCompilation> CompilationCache = new(StringComparer.Ordinal);
 
     private readonly CSharpCompilation _compilation;
+    private readonly Dictionary<string, MetadataReference> _externalReferences;
+    private readonly Dictionary<string, IReadOnlyList<string>> _namespaceCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExternalTypeInfo?> _typeCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<ExternalTypeInfo>> _typeCandidatesCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExternalTypeInfo> _infoBySymbol = new(StringComparer.Ordinal);
+
+    /// <summary>Every metadata file that was successfully added to the Roslyn compilation.</summary>
+    public IReadOnlyList<string> LoadedReferencePaths { get; }
+    /// <summary>Project/package references that were successfully added to the Roslyn compilation (excludes framework assemblies).</summary>
+    public IReadOnlyList<string> LoadedExternalReferencePaths { get; }
 
     public DotNetMetadataResolver(IEnumerable<string> extraReferencePaths, string? runtimeAssemblyPath)
     {
@@ -134,9 +147,15 @@ public sealed class DotNetMetadataResolver
             foreach (var path in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
                 paths.Add(path);
         }
+        var extraPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var path in extraReferencePaths)
         {
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) paths.Add(Path.GetFullPath(path));
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                var full = Path.GetFullPath(path);
+                extraPaths.Add(full);
+                paths.Add(full);
+            }
         }
         if (!string.IsNullOrWhiteSpace(runtimeAssemblyPath) && File.Exists(runtimeAssemblyPath))
             paths.Add(Path.GetFullPath(runtimeAssemblyPath!));
@@ -168,12 +187,18 @@ public sealed class DotNetMetadataResolver
         {
             if (CompilationCache.TryGetValue(cacheKey, out var cachedCompilation))
             {
-                _compilation = cachedCompilation;
+                _compilation = cachedCompilation.Compilation;
+                LoadedReferencePaths = cachedCompilation.LoadedPaths;
+                LoadedExternalReferencePaths = cachedCompilation.LoadedExtraPaths;
+                _externalReferences = new Dictionary<string, MetadataReference>(cachedCompilation.ExternalReferences, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                 return;
             }
         }
 
         var references = new List<MetadataReference>();
+        var loadedPaths = new List<string>();
+        var loadedExtraPaths = new List<string>();
+        var externalReferences = new Dictionary<string, MetadataReference>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var path in orderedPaths)
         {
             try
@@ -185,7 +210,14 @@ public sealed class DotNetMetadataResolver
                     try { documentation = new FileXmlDocumentationProvider(xmlPath); }
                     catch { documentation = null; }
                 }
-                references.Add(MetadataReference.CreateFromFile(path, documentation: documentation));
+                var reference = MetadataReference.CreateFromFile(path, documentation: documentation);
+                references.Add(reference);
+                loadedPaths.Add(path);
+                if (extraPaths.Contains(path))
+                {
+                    loadedExtraPaths.Add(path);
+                    externalReferences[path] = reference;
+                }
             }
             catch (Exception)
             {
@@ -201,12 +233,59 @@ public sealed class DotNetMetadataResolver
         lock (CompilationCacheGate)
         {
             if (CompilationCache.Count >= 8) CompilationCache.Clear();
-            CompilationCache[cacheKey] = compilation;
+            CompilationCache[cacheKey] = new CachedMetadataCompilation(compilation, loadedPaths, loadedExtraPaths, externalReferences);
         }
         _compilation = compilation;
+        LoadedReferencePaths = loadedPaths;
+        LoadedExternalReferencePaths = loadedExtraPaths;
+        _externalReferences = externalReferences;
     }
 
     public CSharpCompilation Compilation => _compilation;
+
+    /// <summary>True when the file was passed to Roslyn as a metadata reference and loaded successfully.</summary>
+    public bool IsReferenceLoaded(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch { full = path; }
+        var comparer = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return _externalReferences.Keys.Any(p => p.Equals(full, comparer)) ||
+               LoadedReferencePaths.Any(p => p.Equals(full, comparer));
+    }
+
+    /// <summary>Returns every namespace indexed from a loaded project/package reference.</summary>
+    public IReadOnlyList<string> GetNamespacesForReference(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return Array.Empty<string>();
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch { full = path; }
+        if (_namespaceCache.TryGetValue(full, out var cached)) return cached;
+        var comparer = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        MetadataReference? reference = null;
+        foreach (var pair in _externalReferences)
+        {
+            if (pair.Key.Equals(full, comparer)) { reference = pair.Value; break; }
+        }
+        if (reference is null || _compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly)
+            return Array.Empty<string>();
+        var results = new List<string>();
+        void Visit(INamespaceSymbol ns, string prefix)
+        {
+            foreach (var child in ns.GetNamespaceMembers())
+            {
+                var name = prefix.Length == 0 ? child.Name : prefix + "." + child.Name;
+                results.Add(name);
+                Visit(child, name);
+            }
+        }
+        Visit(assembly.GlobalNamespace, "");
+        results.Sort(StringComparer.Ordinal);
+        _namespaceCache[full] = results;
+        return results;
+    }
 
     public static string ToCSharpName(ITypeSymbol symbol)
     {

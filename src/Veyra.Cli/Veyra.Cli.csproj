@@ -13,6 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Veyra.LanguageServer.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Veyra.Core\Veyra.Core.csproj" />
     <ProjectReference Include="..\Veyra.Lexer\Veyra.Lexer.csproj" />
     <ProjectReference Include="..\Veyra.Profiles\Veyra.Profiles.csproj" />

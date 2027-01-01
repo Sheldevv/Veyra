@@ -1206,6 +1206,207 @@ public class LanguageServerTests
     }
 
     [Fact]
+    public void FileUriLocalPathNormalizesVscodeEncodedWindowsDrive()
+    {
+        Assert.Equal("c:/Users/pshel/Veyra/MyApp/src/main.vey",
+            LspServer.NormalizeFileUriLocalPath("/c:/Users/pshel/Veyra/MyApp/src/main.vey", windows: true));
+        Assert.Equal("C:\\Users\\pshel\\Veyra\\MyApp",
+            LspServer.NormalizeFileUriLocalPath("\\C:\\Users\\pshel\\Veyra\\MyApp", windows: true));
+        Assert.Equal("/c:/Users/pshel/Veyra/MyApp/src/main.vey",
+            LspServer.NormalizeFileUriLocalPath("/c:/Users/pshel/Veyra/MyApp/src/main.vey", windows: false));
+        Assert.Equal(@"\\server\share\file.vey",
+            LspServer.NormalizeFileUriLocalPath(@"\\server\share\file.vey", windows: true));
+        Assert.Equal("c:\\Users\\pshel\\Veyra\\MyApp",
+            LspServer.NormalizeFileUriLocalPath("c:\\Users\\pshel\\Veyra\\MyApp", windows: true));
+    }
+
+    [Fact]
+    public void ProjectLocalPackageFolderWithLockAndAssetsResolvesGenericDependency()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-localpkg-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "MyApp");
+        var fixtureDirectory = Path.Combine(root, "fixtures");
+        var packageRoot = Path.Combine(project, "vendor-packages");
+        var packageDir = Path.Combine(packageRoot, "localprobe", "1.0.0");
+        var libDir = Path.Combine(packageDir, "lib", "net10.0");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(Path.Combine(project, "obj"));
+        Directory.CreateDirectory(fixtureDirectory);
+        Directory.CreateDirectory(libDir);
+        var originalHome = Environment.GetEnvironmentVariable("VEYRA_HOME");
+        var originalNuget = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            var dll = BuildFixtureDll(fixtureDirectory, "LocalProbe", """
+                namespace LocalProbe
+                {
+                    public class Widget
+                    {
+                        public int Value;
+                        public Widget(int value) { Value = value; }
+                        public static Widget Create(int value) => new Widget(value);
+                    }
+                    public static class LocalApi
+                    {
+                        public static int Answer() => 42;
+                        public static string Name = "probe";
+                    }
+                }
+                """);
+            var localDll = Path.Combine(libDir, "LocalProbe.dll");
+            File.Copy(dll, localDll);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", Path.Combine(root, "home"));
+            Environment.SetEnvironmentVariable("NUGET_PACKAGES", Path.Combine(root, "empty-global-packages"));
+            Directory.SetCurrentDirectory(root);
+
+            File.WriteAllText(Path.Combine(project, "veyra.toml"),
+                "[project]\nname = \"MyApp\"\nversion = \"0.1.0\"\nentry = \"src/main.vey\"\n\n" +
+                "[dotnet]\ntarget_framework = \"net10.0\"\n\n" +
+                "[dependencies]\n\"Local.Probe\" = \"*\"\n");
+
+            var lockFile = new PackageLock
+            {
+                Version = 1,
+                TargetFramework = "net10.0",
+                DirectDependencies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Local.Probe"] = "*" },
+                Packages = new Dictionary<string, PackageLockEntry>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Local.Probe"] = new PackageLockEntry
+                    {
+                        Version = "1.0.0",
+                        Assemblies = new List<string> { "vendor-packages/localprobe/1.0.0/lib/net10.0/LocalProbe.dll" },
+                    },
+                },
+            };
+            PackageManager.SaveLock(project, lockFile);
+
+            var assets = new Dictionary<string, object>
+            {
+                ["version"] = 3,
+                ["targets"] = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new Dictionary<string, object>
+                    {
+                        ["Local.Probe/1.0.0"] = new Dictionary<string, object>
+                        {
+                            ["type"] = "package",
+                            ["compile"] = new Dictionary<string, object>
+                            {
+                                ["lib/net10.0/LocalProbe.dll"] = new Dictionary<string, object>(),
+                            },
+                            ["runtime"] = new Dictionary<string, object>
+                            {
+                                ["lib/net10.0/LocalProbe.dll"] = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                },
+                ["libraries"] = new Dictionary<string, object>
+                {
+                    ["Local.Probe/1.0.0"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "package",
+                        ["path"] = "localprobe/1.0.0",
+                    },
+                },
+                ["projectFileDependencyGroups"] = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new[] { "Local.Probe >= *" },
+                },
+                ["packageFolders"] = new Dictionary<string, object>
+                {
+                    [packageRoot + Path.DirectorySeparatorChar] = new Dictionary<string, object>(),
+                },
+                ["project"] = new Dictionary<string, object>
+                {
+                    ["frameworks"] = new Dictionary<string, object>
+                    {
+                        ["net10.0"] = new Dictionary<string, object>
+                        {
+                            ["dependencies"] = new Dictionary<string, object>
+                            {
+                                ["Local.Probe"] = new Dictionary<string, object>
+                                {
+                                    ["target"] = "Package",
+                                    ["version"] = "[*, )",
+                                },
+                            },
+                        },
+                    },
+                },
+            };
+            File.WriteAllText(Path.Combine(project, "obj", "project.assets.json"),
+                JsonSerializer.Serialize(assets, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "using LocalProbe\n" +
+                "import LocalProbe\n" +
+                "fn main() {\n" +
+                "    w = Widget(2)\n" +
+                "    print(LocalApi.Answer())\n" +
+                "    print(w.Value)\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(path, text);
+            var log = new StringWriter();
+            var workspace = new VeyraWorkspace(log);
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            var features = new LanguageFeatures(workspace);
+            var errors = features.DiagnosticsFor(path).Where(d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1).ToList();
+            Assert.True(errors.Count == 0, "Local package fixture produced LSP errors: " +
+                string.Join(" | ", errors.Select(d => JsonSerializer.Serialize(d, JsonRpcConnection.JsonOptions))));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.Contains(snapshot.DependencyReferences, r =>
+                r.Replace('\\', '/').EndsWith("vendor-packages/localprobe/1.0.0/lib/net10.0/LocalProbe.dll", StringComparison.Ordinal));
+            Assert.DoesNotContain(snapshot.ConfigurationDiagnostics, d => d.Severity == Veyra.Core.Diagnostics.DiagnosticSeverity.Error);
+
+            var logText = log.ToString();
+            Assert.Contains("target framework: net10.0", logText);
+            Assert.Contains("lock file: " + Path.Combine(project, "veyra.lock.json") + " (found)", logText);
+            Assert.Contains("nuget assets: " + Path.Combine(project, "obj", "project.assets.json") + " (found)", logText);
+            Assert.Contains("package folders: " + packageRoot, logText);
+            Assert.Contains("assets target: net10.0", logText);
+            Assert.Contains("reference source: project.assets.json", logText);
+            Assert.Contains("lock assembly: " + localDll + " (exists)", logText);
+            Assert.Contains("assets compile assembly: " + localDll + " (exists)", logText);
+            Assert.Contains("resolved assembly: LocalProbe.dll -> " + localDll + " (exists)", logText);
+            Assert.Contains("metadata assembly: LocalProbe.dll loaded=yes -> " + localDll, logText);
+            Assert.Contains("metadata namespaces from LocalProbe.dll: 1 [LocalProbe]", logText);
+
+            var probePath = Path.Combine(project, "src", "probe.vey");
+            var probeText =
+                "using LocalProbe\n" +
+                "import LocalProbe\n" +
+                "fn probe() {\n" +
+                "    w = Widget(2)\n" +
+                "    w.\n" +
+                "    Widget.\n" +
+                "    LocalProbe.Widget.\n" +
+                "    LocalApi.\n" +
+                "    Wid\n" +
+                "}\n";
+            File.WriteAllText(probePath, probeText);
+            workspace.Open(new Uri(probePath).AbsoluteUri, probePath, probeText, 2);
+            Assert.Contains("Value", Labels(features.Complete(probePath, OffsetOf(probeText, "    w.\n", "    w.".Length))));
+            Assert.Contains("Create", Labels(features.Complete(probePath, OffsetOf(probeText, "    Widget.\n", "    Widget.".Length))));
+            Assert.Contains("Create", Labels(features.Complete(probePath, OffsetOf(probeText, "    LocalProbe.Widget.\n", "    LocalProbe.Widget.".Length))));
+            Assert.Contains("Answer", Labels(features.Complete(probePath, OffsetOf(probeText, "    LocalApi.\n", "    LocalApi.".Length))));
+            Assert.Contains("Widget", Labels(features.Complete(probePath, OffsetOf(probeText, "    Wid\n", "    Wid".Length))));
+            Assert.False(Directory.Exists(Path.Combine(root, "empty-global-packages")));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
+            Environment.SetEnvironmentVariable("NUGET_PACKAGES", originalNuget);
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void BuiltInDotNetMetadataCompletionContinuesWithoutPackages()
     {
         var root = NewTempProject();

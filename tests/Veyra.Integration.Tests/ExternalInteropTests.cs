@@ -727,6 +727,213 @@ public class ExternalInteropTests
     }
 
     [Fact]
+    public void ProjectLocalPackageFolderExactRaylibAppResolvesWithoutGlobalCache()
+    {
+        var nupkg = FindRaylibPackage();
+        if (nupkg is null) return;
+
+        var root = NewTempDirectory("veyra-raylib-local-");
+        var originalHome = Environment.GetEnvironmentVariable("VEYRA_HOME");
+        var originalNuget = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            var home = Path.Combine(root, "home");
+            var emptyGlobal = Path.Combine(root, "empty-global-packages");
+            Environment.SetEnvironmentVariable("VEYRA_HOME", home);
+            Environment.SetEnvironmentVariable("NUGET_PACKAGES", emptyGlobal);
+            Directory.SetCurrentDirectory(root);
+            Assert.Equal(0, Cli("new", "raydemo").ExitCode);
+            var project = Path.Combine(root, "raydemo");
+            Directory.SetCurrentDirectory(project);
+            var sourceDirectory = Path.Combine(root, "nuget-source");
+            Directory.CreateDirectory(sourceDirectory);
+            File.Copy(nupkg, Path.Combine(sourceDirectory, "Raylib-cs.8.1.0.nupkg"), overwrite: true);
+
+            // Restore once from a local source, then move the extracted packages to a
+            // non-default project-local package folder and remove the package source.
+            var restoreManifest =
+                "[project]\nname = \"MyApp\"\nversion = \"0.1.0\"\nentry = \"src/main.vey\"\n\n" +
+                "[dotnet]\ntarget_framework = \"net10.0\"\n\n" +
+                "[dependencies]\n\"Raylib-cs\" = \"*\"\n\n" +
+                $"[packages]\nlocal = \"{sourceDirectory.Replace("\\", "\\\\")}\"\n";
+            File.WriteAllText(Path.Combine(project, "veyra.toml"), restoreManifest);
+            var restore = Cli("restore");
+            Assert.True(restore.ExitCode == 0, restore.Out + restore.Err);
+
+            var oldPackages = Path.Combine(project, "packages");
+            var localPackages = Path.Combine(project, "local-packages");
+            Assert.True(Directory.Exists(oldPackages), "Restore must extract packages into the project packages directory.");
+            Directory.Move(oldPackages, localPackages);
+
+            var lockFile = PackageManager.LoadLock(project);
+            Assert.NotNull(lockFile);
+            foreach (var entry in lockFile!.Packages.Values)
+            {
+                entry.Assemblies = entry.Assemblies
+                    .Select(a => a.StartsWith("packages/", StringComparison.Ordinal) ? "local-packages/" + a["packages/".Length..] : a)
+                    .ToList();
+                entry.NativeAssets = entry.NativeAssets
+                    .Select(a => a.StartsWith("packages/", StringComparison.Ordinal) ? "local-packages/" + a["packages/".Length..] : a)
+                    .ToList();
+            }
+            PackageManager.SaveLock(project, lockFile);
+
+            var assetsPath = Path.Combine(project, "obj", "project.assets.json");
+            var assets = JsonNode.Parse(File.ReadAllText(assetsPath))!.AsObject();
+            assets["packageFolders"] = new JsonObject
+            {
+                [localPackages + Path.DirectorySeparatorChar] = new JsonObject(),
+            };
+            File.WriteAllText(assetsPath, assets.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+            File.WriteAllText(Path.Combine(project, "veyra.toml"),
+                "[project]\nname = \"MyApp\"\nversion = \"0.1.0\"\nentry = \"src/main.vey\"\n\n" +
+                "[dotnet]\ntarget_framework = \"net10.0\"\n\n" +
+                "[dependencies]\n\"Raylib-cs\" = \"*\"\n");
+
+            var path = Path.Combine(project, "src", "main.vey");
+            var text = """
+                import Raylib_cs
+                import System.Numerics
+                using System.Numerics
+                using Raylib_cs
+
+                const screenWidth = 1280
+                const screenHeight = 720
+
+                fn main() {
+                    InitWindow(screenWidth, screenHeight, "Veyra + Raylib-cs")
+                    SetTargetFPS(60)
+
+                    player = Vector2(640, 360)
+                    speed = 300.0
+
+                    while (!WindowShouldClose()) {
+                        dt: float = GetFrameTime()
+
+                        if (IsKeyDown(KeyboardKey.W)) {
+                            player.Y -= speed * dt
+                        }
+                        if (IsKeyDown(KeyboardKey.S)) {
+                            player.Y += speed * dt
+                        }
+                        if (IsKeyDown(KeyboardKey.A)) {
+                            player.X -= speed * dt
+                        }
+                        if (IsKeyDown(KeyboardKey.D)) {
+                            player.X += speed * dt
+                        }
+
+                        BeginDrawing()
+                        ClearBackground(Color.DarkBlue)
+
+                        DrawText("Built with Veyra!", 20, 20, 30, Color.White)
+                        DrawCircleV(player, 20, Color(230, 230, 250))
+                        DrawFPS(20, 60)
+
+                        EndDrawing()
+                    }
+
+                    CloseWindow()
+                }
+                main()
+                """;
+            File.WriteAllText(path, text);
+            PackageManager.InvalidateCache(project);
+
+            var localRaylibDll = Path.Combine(localPackages, "raylib-cs", "8.1.0", "lib", "net10.0", "Raylib-cs.dll");
+            Assert.True(File.Exists(localRaylibDll));
+            Assert.False(Directory.Exists(emptyGlobal), "The fixture must not use the global NuGet package cache.");
+
+            var log = new StringWriter();
+            var workspace = new VeyraWorkspace(log);
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            var features = new LanguageFeatures(workspace);
+
+            int Offset(string value, string needle, int extra = 0)
+            {
+                var index = value.IndexOf(needle, StringComparison.Ordinal);
+                Assert.True(index >= 0, "Needle not found: " + needle);
+                return index + extra;
+            }
+            List<string> Labels(object completion)
+            {
+                var node = JsonSerializer.SerializeToNode(completion, JsonRpcConnection.JsonOptions)!;
+                return node["items"]!.AsArray().Select(i => i!["label"]!.GetValue<string>()).ToList();
+            }
+
+            var errors = features.DiagnosticsFor(path).Where(d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1).ToList();
+            Assert.True(errors.Count == 0, "Project-local Raylib reproduction produced LSP errors: " +
+                string.Join(" | ", errors.Select(d => JsonSerializer.Serialize(d, JsonRpcConnection.JsonOptions))));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.DoesNotContain(snapshot.ConfigurationDiagnostics, d => d.Severity == Veyra.Core.Diagnostics.DiagnosticSeverity.Error);
+            Assert.Contains(snapshot.DependencyReferences, r =>
+                r.Replace('\\', '/').EndsWith("local-packages/raylib-cs/8.1.0/lib/net10.0/Raylib-cs.dll", StringComparison.Ordinal));
+
+            var logText = log.ToString();
+            Assert.Contains("target framework: net10.0", logText);
+            Assert.Contains("manifest: " + Path.Combine(project, "veyra.toml") + " (found)", logText);
+            Assert.Contains("lock file: " + Path.Combine(project, "veyra.lock.json") + " (found)", logText);
+            Assert.Contains("nuget assets: " + assetsPath + " (found)", logText);
+            Assert.Contains("package folders: " + localPackages, logText);
+            Assert.Contains("assets target: net10.0", logText);
+            Assert.Contains("reference source: project.assets.json", logText);
+            Assert.Contains("lock assembly: " + localRaylibDll + " (exists)", logText);
+            Assert.Contains("assets compile assembly: " + localRaylibDll + " (exists)", logText);
+            Assert.Contains("resolved assembly: Raylib-cs.dll -> " + localRaylibDll + " (exists)", logText);
+            Assert.Contains("metadata assembly: Raylib-cs.dll loaded=yes -> " + localRaylibDll, logText);
+            var namespacesLine = logText.Split('\n').FirstOrDefault(l => l.Contains("metadata namespaces from Raylib-cs.dll:", StringComparison.Ordinal));
+            Assert.NotNull(namespacesLine);
+            Assert.Contains("Raylib_cs", namespacesLine);
+            Assert.Contains("resolved project references: 1", logText);
+
+            var probePath = Path.Combine(project, "src", "probe.vey");
+            var probeText =
+                "import Raylib_cs\n" +
+                "import System.Numerics\n" +
+                "using System.Numerics\n" +
+                "using Raylib_cs\n\n" +
+                "fn probe() {\n" +
+                "    player = Vector2(640, 360)\n" +
+                "    Col\n" +
+                "    Key\n" +
+                "    Vec\n" +
+                "    Color.\n" +
+                "    KeyboardKey.\n" +
+                "    player.\n" +
+                "    Raylib.\n" +
+                "    Init\n" +
+                "}\n";
+            File.WriteAllText(probePath, probeText);
+            workspace.Open(new Uri(probePath).AbsoluteUri, probePath, probeText, 2);
+
+            Assert.Contains("Color", Labels(features.Complete(probePath, Offset(probeText, "    Col\n", "    Col".Length))));
+            Assert.Contains("KeyboardKey", Labels(features.Complete(probePath, Offset(probeText, "    Key\n", "    Key".Length))));
+            Assert.Contains("Vector2", Labels(features.Complete(probePath, Offset(probeText, "    Vec\n", "    Vec".Length))));
+            Assert.Contains("DarkBlue", Labels(features.Complete(probePath, Offset(probeText, "    Color.\n", "    Color.".Length))));
+            Assert.Contains("W", Labels(features.Complete(probePath, Offset(probeText, "    KeyboardKey.\n", "    KeyboardKey.".Length))));
+            var playerLabels = Labels(features.Complete(probePath, Offset(probeText, "    player.\n", "    player.".Length)));
+            Assert.Contains("X", playerLabels);
+            Assert.Contains("Y", playerLabels);
+            Assert.Contains("InitWindow", Labels(features.Complete(probePath, Offset(probeText, "    Raylib.\n", "    Raylib.".Length))));
+            Assert.Contains("InitWindow", Labels(features.Complete(probePath, Offset(probeText, "    Init\n", "    Init".Length))));
+            Assert.Contains("Raylib_cs", Labels(features.Complete(probePath, Offset(probeText, "using Raylib_cs", "using ".Length))));
+            Assert.Contains("Raylib_cs", Labels(features.Complete(probePath, Offset(probeText, "import Raylib_cs", "import ".Length))));
+            var hover = JsonSerializer.SerializeToNode(features.Hover(path, Offset(text, "InitWindow", 1)), JsonRpcConnection.JsonOptions);
+            Assert.Contains("InitWindow", hover!["contents"]!["value"]!.GetValue<string>());
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
+            Environment.SetEnvironmentVariable("NUGET_PACKAGES", originalNuget);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void UsingImportedNetNamespaceExposesStaticMembersAndAliasesWork()
     {
         var source = """

@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Veyra.Core;
+using Veyra.Core.Configuration;
 using Veyra.Core.Diagnostics;
 
 namespace Veyra.Cli;
@@ -37,6 +38,17 @@ public sealed class DependencyResolution
     public List<Diagnostic> Diagnostics { get; init; } = new();
     public string Fingerprint { get; init; } = "";
     public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
+    internal List<FileStamp> FileStamps { get; init; } = new();
+}
+
+internal sealed record FileStamp(string Path, bool Exists, long Length, long LastWriteTicks);
+
+internal sealed class ProjectAssetsInfo
+{
+    public List<string> CompileAssemblies { get; } = new();
+    public List<(string Path, string Rid)> NativeAssets { get; } = new();
+    public List<Diagnostic> Diagnostics { get; } = new();
+    public List<FileStamp> FileStamps { get; } = new();
 }
 
 /// <summary>
@@ -48,6 +60,7 @@ public static class PackageManager
 {
     public const string LockFileName = "veyra.lock.json";
     public const string PackagesDirectoryName = "packages";
+    public const string ProjectAssetsRelativePath = "obj/project.assets.json";
     private const string NuGetFlatContainer = "https://api.nuget.org/v3-flatcontainer/";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -120,12 +133,13 @@ public static class PackageManager
         return resolution.References.ToList();
     }
 
-    private static DependencyResolution ResolveCore(string projectDirectory, Veyra.Core.Configuration.VeyraManifest manifest, bool force)
+    private static DependencyResolution ResolveCore(string projectDirectory, VeyraManifest manifest, bool force)
     {
         var directory = NormalizeDirectory(projectDirectory);
         var manifestStamp = BuildManifestStamp(directory, manifest);
         var existingLock = LoadLock(directory);
-        var stateKey = BuildStateKey(directory, manifestStamp, existingLock);
+        var assetsPath = GetProjectAssetsPath(directory);
+        var stateKey = BuildStateKey(directory, manifestStamp, existingLock, GetFileState(assetsPath));
 
         if (!force)
         {
@@ -135,6 +149,7 @@ public static class PackageManager
                 ResolutionCache.TryGetValue(directory, out cached);
             }
             if (cached is not null && cached.StateKey == stateKey &&
+                ResolutionFilesMatch(cached.Resolution) &&
                 (!cached.Failed || DateTime.UtcNow - cached.RecordedAt < FailedRestoreRetryDelay))
             {
                 return cached.Resolution;
@@ -143,18 +158,53 @@ public static class PackageManager
 
         var bag = new DiagnosticBag();
         List<string> references;
-        if (force || NeedsRestore(directory, manifest, existingLock))
-            references = RestoreCore(directory, manifest, bag, update: force);
+        var fileStamps = new List<FileStamp>();
+
+        // A restored NuGet assets file is authoritative for compile-time assets.
+        if (!force && TryReadProjectAssets(directory, manifest, out var assetsInfo, requireMatchingDependencies: true))
+        {
+            references = assetsInfo.CompileAssemblies;
+            bag.AddRange(assetsInfo.Diagnostics);
+            fileStamps = assetsInfo.FileStamps;
+        }
         else
-            references = CollectAssemblies(directory, existingLock!, bag);
+        {
+            if (force || NeedsRestore(directory, manifest, existingLock))
+            {
+                references = RestoreCore(directory, manifest, bag, update: force);
+            }
+            else
+            {
+                references = CollectAssemblies(directory, existingLock!, bag);
+                if (existingLock is not null && !File.Exists(assetsPath))
+                {
+                    try { WriteProjectAssets(directory, manifest, existingLock); }
+                    catch { /* obj assets are auxiliary; the lock remains authoritative */ }
+                }
+            }
+
+            // Prefer the restored project.assets.json selection after a successful restore.
+            if (!bag.HasErrors && TryReadProjectAssets(directory, manifest, out var refreshedAssets, requireMatchingDependencies: true))
+            {
+                references = refreshedAssets.CompileAssemblies;
+                bag.AddRange(refreshedAssets.Diagnostics);
+                fileStamps = refreshedAssets.FileStamps;
+            }
+            else
+            {
+                fileStamps.AddRange(ComputeFileStamps(references));
+            }
+        }
 
         var refreshedLock = LoadLock(directory);
-        var newStateKey = BuildStateKey(directory, manifestStamp, refreshedLock);
+        var newStateKey = BuildStateKey(directory, manifestStamp, refreshedLock, GetFileState(assetsPath));
+        var fingerprint = ComputeResolutionFingerprint(newStateKey, references, fileStamps);
         var resolution = new DependencyResolution
         {
             References = references,
             Diagnostics = bag.Items.ToList(),
-            Fingerprint = newStateKey,
+            Fingerprint = fingerprint,
+            FileStamps = fileStamps,
         };
         lock (CacheGate)
         {
@@ -163,6 +213,58 @@ public static class PackageManager
             ResolutionCache[directory] = new CachedResolution(newStateKey, resolution, DateTime.UtcNow, bag.HasErrors);
         }
         return resolution;
+    }
+
+    private static string GetProjectAssetsPath(string projectDirectory)
+        => Path.Combine(projectDirectory, "obj", "project.assets.json");
+
+    private static string GetFileState(string path)
+    {
+        if (!File.Exists(path)) return "none";
+        var info = new FileInfo(path);
+        return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+    }
+
+    private static List<FileStamp> ComputeFileStamps(IEnumerable<string> paths)
+    {
+        var result = new List<FileStamp>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !seen.Add(path)) continue;
+            result.Add(StampFile(path));
+        }
+        return result;
+    }
+
+    private static FileStamp StampFile(string path)
+    {
+        if (!File.Exists(path)) return new FileStamp(path, false, 0, 0);
+        var info = new FileInfo(path);
+        return new FileStamp(path, true, info.Length, info.LastWriteTimeUtc.Ticks);
+    }
+
+    private static bool ResolutionFilesMatch(DependencyResolution resolution)
+    {
+        foreach (var stamp in resolution.FileStamps)
+        {
+            var exists = File.Exists(stamp.Path);
+            if (exists != stamp.Exists) return false;
+            if (!exists) continue;
+            var info = new FileInfo(stamp.Path);
+            if (info.Length != stamp.Length || info.LastWriteTimeUtc.Ticks != stamp.LastWriteTicks) return false;
+        }
+        return true;
+    }
+
+    private static string ComputeResolutionFingerprint(string stateKey, IEnumerable<string> references, IEnumerable<FileStamp> stamps)
+    {
+        var sb = new StringBuilder(stateKey);
+        foreach (var stamp in stamps.OrderBy(s => s.Path, StringComparer.Ordinal))
+            sb.Append('|').Append(stamp.Path).Append('=').Append(stamp.Exists ? $"{stamp.Length}:{stamp.LastWriteTicks}" : "missing");
+        foreach (var reference in references.OrderBy(r => r, StringComparer.Ordinal))
+            sb.Append("|r:").Append(reference);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
     }
 
     private static string NormalizeDirectory(string projectDirectory)
@@ -189,9 +291,10 @@ public static class PackageManager
         return sb.ToString();
     }
 
-    private static string BuildStateKey(string projectDirectory, string manifestStamp, PackageLock? lockFile)
+    private static string BuildStateKey(string projectDirectory, string manifestStamp, PackageLock? lockFile, string assetsState)
     {
         var sb = new StringBuilder(manifestStamp);
+        sb.Append("|assets:").Append(assetsState);
         if (lockFile is null)
         {
             sb.Append("|lock:none");
@@ -309,7 +412,15 @@ public static class PackageManager
             }
         }
 
-        if (!diagnostics.HasErrors) SaveLock(projectDirectory, result);
+        if (!diagnostics.HasErrors)
+        {
+            SaveLock(projectDirectory, result);
+            try { WriteProjectAssets(projectDirectory, manifest, result); }
+            catch (Exception ex)
+            {
+                diagnostics.Warning("VEY5406", $"Could not write {ProjectAssetsRelativePath}: {ex.Message}", SourceSpan.Synthetic());
+            }
+        }
         return CollectAssemblies(projectDirectory, result, diagnostics);
     }
 
@@ -981,6 +1092,463 @@ public static class PackageManager
             .ToList();
     }
 
+    private static void WriteProjectAssets(string projectDirectory, VeyraManifest manifest, PackageLock lockFile)
+    {
+        var targetFramework = string.IsNullOrWhiteSpace(manifest.TargetFramework) ? "net10.0" : manifest.TargetFramework!.Trim();
+        var packagesRoot = Path.Combine(projectDirectory, PackagesDirectoryName) + Path.DirectorySeparatorChar;
+        var targets = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        var libraries = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        foreach (var package in lockFile.Packages.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var entry = package.Value;
+            var version = entry.Version;
+            if (string.IsNullOrWhiteSpace(version)) continue;
+            var idLower = package.Key.ToLowerInvariant();
+            var packageDirectory = PackageDirectory(projectDirectory, package.Key, version);
+            var packageKey = $"{package.Key}/{version}";
+            libraries[packageKey] = new Dictionary<string, object>
+            {
+                ["type"] = "package",
+                ["path"] = $"{idLower}/{version}",
+                ["sha512"] = entry.Sha256,
+            };
+            if (!Directory.Exists(packageDirectory)) continue;
+
+            var compile = new SortedDictionary<string, object>(StringComparer.Ordinal);
+            var runtime = new SortedDictionary<string, object>(StringComparer.Ordinal);
+            var runtimeTargets = new SortedDictionary<string, object>(StringComparer.Ordinal);
+            foreach (var relative in entry.Assemblies)
+            {
+                var full = Path.Combine(projectDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(full)) continue;
+                var assetRelative = Path.GetRelativePath(packageDirectory, full).Replace('\\', '/');
+                if (assetRelative.StartsWith("..", StringComparison.Ordinal)) continue;
+                compile[assetRelative] = new Dictionary<string, object>();
+                runtime[assetRelative] = new Dictionary<string, object>();
+                var runtimeRid = ExtractRuntimeRid(assetRelative, "lib");
+                if (runtimeRid is not null)
+                    runtimeTargets[assetRelative] = new Dictionary<string, object> { ["assetType"] = "runtime", ["rid"] = runtimeRid };
+            }
+            foreach (var relative in entry.NativeAssets)
+            {
+                var full = Path.Combine(projectDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(full)) continue;
+                var assetRelative = Path.GetRelativePath(packageDirectory, full).Replace('\\', '/');
+                if (assetRelative.StartsWith("..", StringComparison.Ordinal)) continue;
+                var rid = ExtractRuntimeRid(assetRelative, "native") ?? SdkBuild.CurrentHostRuntime();
+                runtimeTargets[assetRelative] = new Dictionary<string, object> { ["assetType"] = "native", ["rid"] = rid };
+            }
+
+            var targetEntry = new Dictionary<string, object>
+            {
+                ["type"] = "package",
+                ["compile"] = compile,
+                ["runtime"] = runtime,
+            };
+            var packageDependencies = ReadPackageDependencies(packageDirectory, targetFramework);
+            if (packageDependencies.Count > 0)
+            {
+                var dependencies = new SortedDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var dependency in packageDependencies)
+                {
+                    var resolved = lockFile.Packages.TryGetValue(dependency.Id, out var resolvedEntry) && !string.IsNullOrWhiteSpace(resolvedEntry.Version)
+                        ? resolvedEntry.Version
+                        : dependency.Constraint;
+                    dependencies[dependency.Id] = resolved;
+                }
+                targetEntry["dependencies"] = dependencies;
+            }
+            if (runtimeTargets.Count > 0) targetEntry["runtimeTargets"] = runtimeTargets;
+            targets[packageKey] = targetEntry;
+        }
+
+        var directGroups = manifest.Dependencies
+            .OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(d => d.Value == "*" ? d.Key : $"{d.Key} >= {d.Value}")
+            .ToList();
+        var projectDependencies = new SortedDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dependency in manifest.Dependencies.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var requestedVersion = string.IsNullOrWhiteSpace(dependency.Value) || dependency.Value == "*"
+                ? (lockFile.Packages.TryGetValue(dependency.Key, out var resolved) ? resolved.Version : dependency.Value)
+                : dependency.Value;
+            projectDependencies[dependency.Key] = new Dictionary<string, object>
+            {
+                ["target"] = "Package",
+                ["version"] = requestedVersion,
+            };
+        }
+
+        var document = new Dictionary<string, object>
+        {
+            ["version"] = 3,
+            ["targets"] = new Dictionary<string, object> { [targetFramework] = targets },
+            ["libraries"] = libraries,
+            ["projectFileDependencyGroups"] = new Dictionary<string, object> { [targetFramework] = directGroups },
+            ["packageFolders"] = new Dictionary<string, object> { [packagesRoot] = new Dictionary<string, object>() },
+            ["project"] = new Dictionary<string, object>
+            {
+                ["frameworks"] = new Dictionary<string, object>
+                {
+                    [targetFramework] = new Dictionary<string, object> { ["dependencies"] = projectDependencies },
+                },
+            },
+        };
+
+        var json = JsonSerializer.Serialize(document, JsonOptions) + "\n";
+        var assetsPath = GetProjectAssetsPath(projectDirectory);
+        var directory = Path.GetDirectoryName(assetsPath)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $"project.assets.json.tmp-{Guid.NewGuid():N}");
+        try
+        {
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, assetsPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    private static bool TryReadProjectAssets(string projectDirectory, VeyraManifest manifest, out ProjectAssetsInfo info, bool requireMatchingDependencies)
+    {
+        var resultInfo = new ProjectAssetsInfo();
+        info = resultInfo;
+        var assetsPath = GetProjectAssetsPath(projectDirectory);
+        if (!File.Exists(assetsPath)) return false;
+        JsonDocument document;
+        try { document = JsonDocument.Parse(File.ReadAllText(assetsPath)); }
+        catch { return false; }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object) return false;
+
+            var targetFramework = string.IsNullOrWhiteSpace(manifest.TargetFramework) ? "net10.0" : manifest.TargetFramework!.Trim();
+            var preferredRid = string.IsNullOrWhiteSpace(manifest.PublishRuntime) ? SdkBuild.CurrentHostRuntime() : manifest.PublishRuntime!.Trim();
+            JsonElement selectedTarget = default;
+            string? selectedTargetKey = null;
+            string? selectedTargetRid = null;
+            var bestScore = -1;
+            foreach (var candidate in targets.EnumerateObject())
+            {
+                var (tfm, rid) = SplitProjectAssetsTarget(candidate.Name);
+                if (!TfmKeyMatches(tfm, targetFramework)) continue;
+                var score = rid is null ? 1000 : (rid.Equals(preferredRid, StringComparison.OrdinalIgnoreCase) ? 900 : 100);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    selectedTarget = candidate.Value;
+                    selectedTargetKey = candidate.Name;
+                    selectedTargetRid = rid ?? preferredRid;
+                }
+            }
+            if (selectedTargetKey is null) return false;
+            if (requireMatchingDependencies && !ProjectAssetsDependenciesMatch(root, manifest, targetFramework)) return false;
+            if (selectedTarget.ValueKind != JsonValueKind.Object) return false;
+
+            var libraries = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("libraries", out var librariesElement) && librariesElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var library in librariesElement.EnumerateObject())
+                {
+                    string? path = null;
+                    if (library.Value.ValueKind == JsonValueKind.Object &&
+                        library.Value.TryGetProperty("path", out var pathElement) && pathElement.ValueKind == JsonValueKind.String)
+                        path = pathElement.GetString();
+                    libraries[library.Name] = path;
+                }
+            }
+            var packageFolders = new List<string>();
+            if (root.TryGetProperty("packageFolders", out var foldersElement) && foldersElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var folder in foldersElement.EnumerateObject())
+                {
+                    var value = folder.Name.Trim();
+                    if (value.Length == 0) continue;
+                    var full = Path.IsPathRooted(value) ? value : Path.GetFullPath(Path.Combine(projectDirectory, value));
+                    if (!packageFolders.Contains(full, StringComparer.Ordinal)) packageFolders.Add(full);
+                }
+            }
+            if (packageFolders.Count == 0)
+            {
+                packageFolders.Add(GlobalPackagesRoot());
+                packageFolders.Add(Path.Combine(projectDirectory, PackagesDirectoryName));
+            }
+
+            void Track(string path)
+            {
+                if (string.IsNullOrWhiteSpace(path)) return;
+                if (resultInfo.FileStamps.Any(s => s.Path.Equals(path, StringComparison.Ordinal))) return;
+                resultInfo.FileStamps.Add(StampFile(path));
+            }
+
+            (string? Existing, string Expected) Resolve(string packageKey, string assetRelative)
+                => ResolveProjectAssetsFile(projectDirectory, packageFolders, libraries, packageKey, assetRelative);
+
+            foreach (var packageProperty in selectedTarget.EnumerateObject())
+            {
+                var packageValue = packageProperty.Value;
+                if (packageValue.ValueKind != JsonValueKind.Object) continue;
+                if (packageValue.TryGetProperty("type", out var typeElement) && typeElement.ValueKind == JsonValueKind.String &&
+                    string.Equals(typeElement.GetString(), "project", StringComparison.OrdinalIgnoreCase)) continue;
+                var packageKey = packageProperty.Name;
+                var slash = packageKey.IndexOf('/');
+                var packageId = slash > 0 ? packageKey[..slash] : packageKey;
+                var packageCompile = new List<string>();
+
+                bool AddCompileAsset(string relative)
+                {
+                    var normalized = relative.Replace('\\', '/');
+                    if (normalized.EndsWith("_._", StringComparison.Ordinal)) return false;
+                    if (!normalized.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return false;
+                    var (existing, expected) = Resolve(packageKey, normalized);
+                    Track(expected);
+                    if (existing is null)
+                    {
+                        resultInfo.Diagnostics.Add(new Diagnostic("VEY5403", DiagnosticSeverity.Error, $"Restored file for package '{packageId}' is missing: {normalized}. Run 'veyra restore'.", SourceSpan.Synthetic()));
+                        return false;
+                    }
+                    if (!packageCompile.Contains(existing, StringComparer.Ordinal)) packageCompile.Add(existing);
+                    return true;
+                }
+
+                if (packageValue.TryGetProperty("compile", out var compileElement) && compileElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var asset in compileElement.EnumerateObject()) AddCompileAsset(asset.Name);
+                }
+                else if (packageValue.TryGetProperty("runtime", out var runtimeElement) && runtimeElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var asset in runtimeElement.EnumerateObject()) AddCompileAsset(asset.Name);
+                }
+
+                var runtimeOverrides = new List<string>();
+                if (packageValue.TryGetProperty("runtimeTargets", out var runtimeTargetsElement) && runtimeTargetsElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var asset in runtimeTargetsElement.EnumerateObject())
+                    {
+                        var relative = asset.Name.Replace('\\', '/');
+                        var assetType = asset.Value.ValueKind == JsonValueKind.Object &&
+                            asset.Value.TryGetProperty("assetType", out var assetTypeElement) && assetTypeElement.ValueKind == JsonValueKind.String
+                                ? assetTypeElement.GetString() ?? ""
+                                : "";
+                        var rid = asset.Value.ValueKind == JsonValueKind.Object &&
+                            asset.Value.TryGetProperty("rid", out var ridElement) && ridElement.ValueKind == JsonValueKind.String
+                                ? ridElement.GetString() ?? ""
+                                : "";
+                        if (string.Equals(assetType, "runtime", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(assetType, "compile", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (relative.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && RidMatches(rid, selectedTargetRid))
+                                runtimeOverrides.Add(relative);
+                        }
+                        else if (string.Equals(assetType, "native", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var (existing, expected) = Resolve(packageKey, relative);
+                            Track(expected);
+                            if (existing is not null)
+                                resultInfo.NativeAssets.Add((existing, rid));
+                            else if (RidMatches(rid, selectedTargetRid))
+                                resultInfo.Diagnostics.Add(new Diagnostic("VEY5403", DiagnosticSeverity.Error, $"Restored native file for package '{packageId}' is missing: {relative}. Run 'veyra restore'.", SourceSpan.Synthetic()));
+                        }
+                    }
+                }
+
+                foreach (var relative in runtimeOverrides)
+                {
+                    var (existing, expected) = Resolve(packageKey, relative);
+                    Track(expected);
+                    if (existing is null) continue;
+                    var name = Path.GetFileName(existing);
+                    packageCompile.RemoveAll(p => Path.GetFileName(p).Equals(name, StringComparison.OrdinalIgnoreCase));
+                    packageCompile.Add(existing);
+                }
+
+                if (packageValue.TryGetProperty("native", out var nativeElement) && nativeElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var asset in nativeElement.EnumerateObject())
+                    {
+                        var relative = asset.Name.Replace('\\', '/');
+                        var (existing, expected) = Resolve(packageKey, relative);
+                        Track(expected);
+                        if (existing is not null)
+                        {
+                            var rid = ExtractRuntimeRid(relative, "native") ?? selectedTargetRid ?? "";
+                            resultInfo.NativeAssets.Add((existing, rid));
+                        }
+                    }
+                }
+
+                foreach (var compile in packageCompile)
+                {
+                    if (!resultInfo.CompileAssemblies.Contains(compile, StringComparer.Ordinal))
+                        resultInfo.CompileAssemblies.Add(compile);
+                }
+            }
+            info = resultInfo;
+            return true;
+        }
+    }
+
+    private static (string? Existing, string Expected) ResolveProjectAssetsFile(
+        string projectDirectory,
+        List<string> packageFolders,
+        Dictionary<string, string?> libraries,
+        string packageKey,
+        string assetRelative)
+    {
+        var slash = packageKey.IndexOf('/');
+        var id = slash > 0 ? packageKey[..slash] : packageKey;
+        var version = slash > 0 ? packageKey[(slash + 1)..] : "";
+        libraries.TryGetValue(packageKey, out var libraryPath);
+        if (string.IsNullOrWhiteSpace(libraryPath))
+            libraryPath = $"{id.ToLowerInvariant()}/{version}";
+        var relative = assetRelative.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar);
+        var libraryRelative = libraryPath!.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar);
+        var candidates = new List<string>();
+        foreach (var folder in packageFolders)
+        {
+            try { candidates.Add(Path.GetFullPath(Path.Combine(folder, libraryRelative, relative))); }
+            catch { /* Ignore malformed package folder entries. */ }
+        }
+        candidates.Add(Path.GetFullPath(Path.Combine(projectDirectory, PackagesDirectoryName, id.ToLowerInvariant(), version, relative)));
+        candidates.Add(Path.GetFullPath(Path.Combine(GlobalPackagesRoot(), libraryRelative, relative)));
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(candidate)) return (candidate, candidate);
+        }
+        return (null, candidates[0]);
+    }
+
+    private static (string Tfm, string? Rid) SplitProjectAssetsTarget(string key)
+    {
+        var slash = key.IndexOf('/');
+        return slash < 0 ? (key.Trim(), null) : (key[..slash].Trim(), key[(slash + 1)..].Trim());
+    }
+
+    private static bool TfmKeyMatches(string candidate, string targetFramework)
+    {
+        var left = NormalizeProjectAssetsTfm(candidate);
+        var right = NormalizeProjectAssetsTfm(targetFramework);
+        if (left.Equals(right, StringComparison.OrdinalIgnoreCase)) return true;
+        return IsTfmCompatible(candidate, targetFramework) && ParseTfm(candidate) == ParseTfm(targetFramework);
+    }
+
+    private static string NormalizeProjectAssetsTfm(string tfm)
+    {
+        var normalized = NormalizeTfm(tfm.Trim());
+        if (normalized.StartsWith("netcoreapp,version=v", StringComparison.Ordinal))
+            return "netcoreapp" + normalized["netcoreapp,version=v".Length..];
+        if (normalized.StartsWith("netstandard,version=v", StringComparison.Ordinal))
+            return "netstandard" + normalized["netstandard,version=v".Length..];
+        if (normalized.StartsWith("netframework,version=v", StringComparison.Ordinal))
+            return "net" + normalized["netframework,version=v".Length..];
+        return normalized;
+    }
+
+    private static bool RidMatches(string? rid, string? selectedRid)
+    {
+        if (string.IsNullOrWhiteSpace(rid)) return true;
+        if (string.IsNullOrWhiteSpace(selectedRid)) return true;
+        return rid.Equals(selectedRid, StringComparison.OrdinalIgnoreCase) ||
+               rid.Equals(SdkBuild.CurrentHostRuntime(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ExtractRuntimeRid(string relativePath, string assetFolder)
+    {
+        var parts = relativePath.Replace('\\', '/').Split('/');
+        for (var i = 0; i + 2 < parts.Length; i++)
+        {
+            if (parts[i].Equals("runtimes", StringComparison.OrdinalIgnoreCase) &&
+                parts[i + 2].Equals(assetFolder, StringComparison.OrdinalIgnoreCase))
+                return parts[i + 1];
+        }
+        return null;
+    }
+
+    private static bool ProjectAssetsDependenciesMatch(JsonElement root, VeyraManifest manifest, string targetFramework)
+    {
+        var frameworkDependencies = ReadProjectFrameworkDependencies(root, targetFramework);
+        if (frameworkDependencies is not null) return DependencySetsMatch(manifest, frameworkDependencies);
+        var groupDependencies = ReadProjectFileDependencyGroups(root, targetFramework);
+        if (groupDependencies is not null) return DependencySetsMatch(manifest, groupDependencies);
+        return true;
+    }
+
+    private static Dictionary<string, string>? ReadProjectFrameworkDependencies(JsonElement root, string targetFramework)
+    {
+        if (!root.TryGetProperty("project", out var project) || project.ValueKind != JsonValueKind.Object) return null;
+        if (!project.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Object) return null;
+        foreach (var framework in frameworks.EnumerateObject())
+        {
+            var (tfm, _) = SplitProjectAssetsTarget(framework.Name);
+            if (!TfmKeyMatches(tfm, targetFramework)) continue;
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (framework.Value.ValueKind == JsonValueKind.Object &&
+                framework.Value.TryGetProperty("dependencies", out var dependencies) &&
+                dependencies.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var dependency in dependencies.EnumerateObject())
+                {
+                    string? version = null;
+                    if (dependency.Value.ValueKind == JsonValueKind.Object &&
+                        dependency.Value.TryGetProperty("version", out var versionElement) && versionElement.ValueKind == JsonValueKind.String)
+                        version = versionElement.GetString();
+                    else if (dependency.Value.ValueKind == JsonValueKind.String)
+                        version = dependency.Value.GetString();
+                    result[dependency.Name] = version ?? "";
+                }
+            }
+            return result;
+        }
+        return null;
+    }
+
+    private static Dictionary<string, string>? ReadProjectFileDependencyGroups(JsonElement root, string targetFramework)
+    {
+        if (!root.TryGetProperty("projectFileDependencyGroups", out var groups) || groups.ValueKind != JsonValueKind.Object) return null;
+        foreach (var group in groups.EnumerateObject())
+        {
+            var (tfm, rid) = SplitProjectAssetsTarget(group.Name);
+            if (rid is not null || !TfmKeyMatches(tfm, targetFramework)) continue;
+            if (group.Value.ValueKind != JsonValueKind.Array) continue;
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in group.Value.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.String) continue;
+                var text = entry.GetString() ?? "";
+                var match = Regex.Match(text, @"^\s*(?<id>[^\s]+)\s*(?:(?:>=|<=|>|<|=)\s*(?<ver>.+?))?\s*$");
+                if (!match.Success) continue;
+                result[match.Groups["id"].Value] = match.Groups["ver"].Success ? match.Groups["ver"].Value.Trim() : "";
+            }
+            return result;
+        }
+        return null;
+    }
+
+    private static bool DependencySetsMatch(VeyraManifest manifest, Dictionary<string, string> assetDependencies)
+    {
+        if (manifest.Dependencies.Count != assetDependencies.Count) return false;
+        foreach (var dependency in manifest.Dependencies)
+        {
+            var match = assetDependencies.FirstOrDefault(d => d.Key.Equals(dependency.Key, StringComparison.OrdinalIgnoreCase));
+            if (match.Key is null) return false;
+            var constraint = dependency.Value.Trim();
+            if (constraint.Length == 0 || constraint == "*" || string.IsNullOrWhiteSpace(match.Value)) continue;
+            var versionMatch = Regex.Match(match.Value, @"\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?");
+            if (!versionMatch.Success) continue;
+            var exactConstraint = !constraint.StartsWith("[", StringComparison.Ordinal) &&
+                                  !constraint.StartsWith("(", StringComparison.Ordinal) &&
+                                  !constraint.StartsWith(">", StringComparison.Ordinal) &&
+                                  !constraint.StartsWith("<", StringComparison.Ordinal) &&
+                                  !constraint.StartsWith("=", StringComparison.Ordinal);
+            if (!VersionSatisfies(versionMatch.Value, constraint, bareIsExact: exactConstraint)) return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// Returns package native assets that match the target runtime identifier (host runtime when null).
     /// For example Raylib-cs supplies <c>runtimes/linux-x64/native/libraylib.so</c>.
@@ -988,9 +1556,31 @@ public static class PackageManager
     public static List<string> CollectNativeAssets(string projectDirectory, string? runtimeIdentifier = null)
     {
         var result = new List<string>();
+        var rid = string.IsNullOrWhiteSpace(runtimeIdentifier) ? SdkBuild.CurrentHostRuntime() : runtimeIdentifier!;
+        var manifestPath = Path.Combine(projectDirectory, VeyraManifest.FileName);
+        if (File.Exists(manifestPath))
+        {
+            var manifestBag = new DiagnosticBag();
+            var manifest = VeyraManifest.Load(manifestPath, manifestBag);
+            if (manifest is not null && TryReadProjectAssets(projectDirectory, manifest, out var assetsInfo, requireMatchingDependencies: false) &&
+                assetsInfo.NativeAssets.Count > 0)
+            {
+                foreach (var native in assetsInfo.NativeAssets)
+                {
+                    if (!File.Exists(native.Path)) continue;
+                    if (!string.IsNullOrWhiteSpace(native.Rid) && !native.Rid.Equals(rid, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.IsNullOrWhiteSpace(native.Rid))
+                    {
+                        var assetRid = ExtractRuntimeRid(native.Path, "native");
+                        if (assetRid is not null && !assetRid.Equals(rid, StringComparison.OrdinalIgnoreCase)) continue;
+                    }
+                    if (!result.Contains(native.Path, StringComparer.Ordinal)) result.Add(native.Path);
+                }
+                if (result.Count > 0) return result;
+            }
+        }
         var lockFile = LoadLock(projectDirectory);
         if (lockFile is null) return result;
-        var rid = string.IsNullOrWhiteSpace(runtimeIdentifier) ? SdkBuild.CurrentHostRuntime() : runtimeIdentifier!;
         foreach (var package in lockFile.Packages)
         {
             var packageDirectory = Path.Combine(projectDirectory, PackagesDirectoryName, package.Key.ToLowerInvariant(), package.Value.Version);

@@ -25,10 +25,11 @@ Built with Veyra.
   logs and diagnostics are sent as LSP notifications (logs to stderr). See
   [docs/LSP.md](docs/LSP.md).
 - **Dependency-aware IntelliSense:** the language server resolves NuGet packages from
-  `veyra.toml` through the same restore and metadata pipeline as the compiler, including
-  transitive dependencies, target-framework/runtime asset selection and the NuGet global
-  package cache. Completion, hover, signature help and diagnostics refresh after
-  `veyra restore`, manifest edits and package asset changes without reopening files.
+  `veyra.toml` through the same restore and metadata pipeline as the compiler, reads restored
+  compile assets from `obj/project.assets.json`, and includes transitive dependencies,
+  target-framework/runtime asset selection and the NuGet global package cache. Completion,
+  hover, signature help and diagnostics refresh after `veyra restore`, manifest edits,
+  `obj/project.assets.json` or package asset changes without reopening files.
 - **Zed support:** official extension source in [`editors/zed`](editors/zed) with a
   Tree-sitter grammar, highlighting, outline, brackets, indentation, folding and automatic
   `veyra lsp` startup. See [docs/ZED.md](docs/ZED.md).
@@ -469,12 +470,16 @@ flat-container API, default `https://api.nuget.org/v3-flatcontainer/`), extracte
 `packages/<id>/<version>/`, pinned in `veyra.lock.json` (resolved target framework, direct
 constraints, resolved version, SHA-256 for downloaded `.nupkg` files, assembly paths and
 native asset paths), and referenced during compilation and language-server analysis. Restore
+writes `obj/project.assets.json` with the selected target-framework compile/native assets;
+the compiler and LSP read restored compile assets from that file (including restored projects
+without a Veyra lock file) and fall back to the lock when assets are not present. Restore
 follows transitive dependencies from `.nuspec` dependency groups compatible with
 `[dotnet] target_framework`, selects compile assets from `ref/` or `lib/` plus
 runtime-specific managed assets under `runtimes/<rid>/lib/`, and falls back to the NuGet
 global package cache (`NUGET_PACKAGES` or `~/.nuget/packages`) when a source is offline.
 The LSP uses this same pipeline: opening a project restores missing packages, and snapshots
-refresh when `veyra.toml`, `veyra.lock.json` or restored package files change.
+refresh when `veyra.toml`, `veyra.lock.json`, `obj/project.assets.json` or restored package
+files change.
 
 ```bash
 veyra add Raylib-cs               # add latest compatible version and restore
@@ -761,9 +766,10 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
 - **NuGet completion is missing in the editor (`Raylib_cs`, `Color.`, etc.)** — verify
   `veyra.toml` declares the dependency and `veyra restore` succeeds; check the `Veyra` output
   channel for `[veyra-lsp]` dependency log lines. The server restores unrestored projects once
-  and observes `veyra.lock.json`/package changes automatically, including external
-  `veyra restore` runs. For explicit imports use `import Raylib_cs` or `using Raylib_cs`;
-  fully qualified names such as `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too.
+  and observes `veyra.lock.json`, `obj/project.assets.json` and package changes automatically,
+  including external NuGet restores and `veyra restore` runs. For explicit imports use
+  `import Raylib_cs` or `using Raylib_cs`; fully qualified names such as
+  `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too.
 - **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
   contents to the output root, files keep project-relative paths. Do not list source files or
   `src/` as assets.

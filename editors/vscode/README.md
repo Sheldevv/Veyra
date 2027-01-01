@@ -103,9 +103,10 @@ build can also find a development checkout automatically.
   files are under `[build] sources`. Open files are analyzed even without a project.
 - **NuGet package APIs missing from completion/hover** — check that the package is declared
   in `veyra.toml`, that `veyra restore` succeeds, and that the package has a compatible
-  target-framework asset. The language server restores missing packages on open and refreshes
-  automatically after manifest, lock or restored package changes; check the **Veyra** output
-  channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5405`.
+  target-framework asset. The language server restores missing packages on open, reads
+  restored compile assets from `obj/project.assets.json`, and refreshes automatically after
+  manifest, lock, `obj/project.assets.json` or restored package changes; check the **Veyra**
+  output channel for `[veyra-lsp]` lines and diagnostics `VEY5401`–`VEY5406`.
 - **Raylib-cs IntelliSense** — use `import Raylib_cs` or `using Raylib_cs` for unqualified
   APIs, or qualify names such as `Raylib.InitWindow(...)` and `Raylib_cs.Color.White`.
   `Color.`, `player.`, `Raylib.` and `Raylib_cs.Raylib.` provide completion after restore.

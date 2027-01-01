@@ -43,15 +43,18 @@ when no root is supplied.
 - `workspace/didChangeWatchedFiles` and `workspace/didChangeConfiguration` invalidate cached
   workspace analysis.
 - Project dependencies are resolved via the same `PackageManager` path as `veyra build` and
-  `veyra check`. Restore follows transitive `.nuspec` dependencies compatible with the
-  project's `target_framework`, selects `ref/`/`lib/` compile assets and `runtimes/<rid>/`
-  runtime assets, reuses the NuGet global package cache, and pins results in
-  `veyra.lock.json`.
-- Workspace snapshots include a dependency fingerprint derived from the manifest, lock file
-  and restored assembly files. Opening an unrestored project triggers one restore; a lock,
-  manifest or package asset change—including an external `veyra restore`—creates a fresh
-  snapshot on the next request without repeated restores per keystroke. Roslyn metadata
-  compilations are cached by reference paths and file stamps.
+  `veyra check`. Restore writes `obj/project.assets.json`; both the compiler and LSP read the
+  restored target-framework section's selected compile and native assets from it, including
+  direct and transitive packages, and fall back to `veyra.lock.json` when restored assets are
+  absent. Restore follows transitive `.nuspec` dependencies compatible with the project's
+  `target_framework`, selects `ref/`/`lib/` compile assets and `runtimes/<rid>/` runtime
+  assets, reuses the NuGet global package cache, and pins results in `veyra.lock.json`.
+- Workspace snapshots include a dependency fingerprint derived from the manifest, lock file,
+  `obj/project.assets.json` and restored assembly files. Opening an unrestored project
+  triggers one restore; a lock, manifest, assets-file or package asset change—including an
+  external `veyra restore` or NuGet restore—creates a fresh snapshot on the next request
+  without repeated restores per keystroke. Roslyn metadata compilations are cached by
+  reference paths and file stamps.
 - Manifest and dependency restore diagnostics are published with document diagnostics:
   `VEY5401`/`VEY5402` identify failed or missing packages, `VEY5403` reports missing restored
   files, `VEY5404` reports a transitive version-range mismatch and `VEY5405` points to
@@ -109,7 +112,10 @@ Automated tests cover in-process language features, a real stdio process for bot
 compatibility executable and `veyra lsp`, initialize/shutdown/exit, malformed JSON, unknown
 methods, document changes, `using` diagnostics and `using`/std completion, built-in .NET
 metadata, real Raylib-cs completion/hover/signature help with `import`, `using` and fully
-qualified names, arbitrary and transitive fixture NuGet packages, external restore refresh
-and missing-package diagnostics. The VS Code extension is packaged and inspected; its
-extracted framework-dependent server is exercised through a real stdio LSP client, but the
-extension was not activated inside a running VS Code desktop window in this environment.
+qualified names, the exact Raylib-cs reproduction with zero semantic diagnostics, direct
+`obj/project.assets.json` resolution without a lock file, target-framework/asset refresh,
+arbitrary and transitive fixture NuGet packages, external restore refresh and missing-package
+diagnostics. The VS Code extension is packaged and inspected; its extracted
+framework-dependent server is exercised through a real stdio LSP client (including Raylib
+completion on the exact reproduction), but the extension was not activated inside a running
+VS Code desktop window in this environment.

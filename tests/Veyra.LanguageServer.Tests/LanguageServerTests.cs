@@ -1489,6 +1489,163 @@ public class LanguageServerTests
     }
 
     [Fact]
+    public void ProjectAssetsJsonWithoutLockResolvesReferencesAndRefreshesOnAssetsAndTargetChanges()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-assets-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "assetsdemo");
+        var sourceDirectory = Path.Combine(root, "empty-source");
+        var fixtureDirectory = Path.Combine(root, "fixtures");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        Directory.CreateDirectory(Path.Combine(project, "obj"));
+        Directory.CreateDirectory(sourceDirectory);
+        Directory.CreateDirectory(fixtureDirectory);
+        var originalHome = Environment.GetEnvironmentVariable("VEYRA_HOME");
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            var v1Dll = BuildFixtureDll(fixtureDirectory, "AssetsProbe", """
+                namespace AssetsProbe
+                {
+                    public class Widget
+                    {
+                        public int Value;
+                        public Widget(int value) { Value = value; }
+                        public static Widget Create(int value) => new Widget(value);
+                    }
+                }
+                """);
+            var v2Directory = Path.Combine(fixtureDirectory, "v2");
+            Directory.CreateDirectory(v2Directory);
+            var v2Dll = BuildFixtureDll(v2Directory, "AssetsProbe", """
+                namespace AssetsProbe
+                {
+                    public static class RefreshedApi
+                    {
+                        public static int Ping() => 7;
+                    }
+                }
+                """);
+            var net8Directory = Path.Combine(fixtureDirectory, "net8");
+            Directory.CreateDirectory(net8Directory);
+            var net8Dll = BuildFixtureDll(net8Directory, "OldProbe", """
+                namespace AssetsProbe
+                {
+                    public static class LegacyApi
+                    {
+                        public static int Legacy() => 1;
+                    }
+                }
+                """);
+
+            var packagesRoot = Path.Combine(root, "global-packages");
+            var v1Lib = Path.Combine(packagesRoot, "assetspkg", "1.0.0", "lib", "net10.0");
+            var v2Lib = Path.Combine(packagesRoot, "assetspkgv2", "1.0.0", "lib", "net10.0");
+            var net8Lib = Path.Combine(packagesRoot, "assetspkg", "1.0.0", "lib", "net8.0");
+            Directory.CreateDirectory(v1Lib);
+            Directory.CreateDirectory(v2Lib);
+            Directory.CreateDirectory(net8Lib);
+            File.Copy(v1Dll, Path.Combine(v1Lib, "AssetsProbe.dll"));
+            File.Copy(v2Dll, Path.Combine(v2Lib, "AssetsProbe.dll"));
+            File.Copy(net8Dll, Path.Combine(net8Lib, "OldProbe.dll"));
+
+            WritePackageManifest(project, "\"Assets.Probe\" = \"1.0.0\"", sourceDirectory);
+            var assetsPath = Path.Combine(project, "obj", "project.assets.json");
+            void WriteAssets(string net10PackageKey, string net10Compile, int generation)
+            {
+                var dependency = new Dictionary<string, object>
+                {
+                    ["Assets.Probe"] = new Dictionary<string, object> { ["target"] = "Package", ["version"] = "1.0.0" },
+                };
+                object TargetEntry(string compilePath) => new Dictionary<string, object>
+                {
+                    ["type"] = "package",
+                    ["compile"] = new Dictionary<string, object> { [compilePath] = new Dictionary<string, object>() },
+                    ["runtime"] = new Dictionary<string, object> { [compilePath] = new Dictionary<string, object>() },
+                };
+                var document = new Dictionary<string, object>
+                {
+                    ["version"] = 3,
+                    ["targets"] = new Dictionary<string, object>
+                    {
+                        ["net10.0"] = new Dictionary<string, object> { [net10PackageKey] = TargetEntry(net10Compile) },
+                        ["net8.0"] = new Dictionary<string, object> { ["Assets.Probe/1.0.0"] = TargetEntry("lib/net8.0/OldProbe.dll") },
+                    },
+                    ["libraries"] = new Dictionary<string, object>
+                    {
+                        ["Assets.Probe/1.0.0"] = new Dictionary<string, object> { ["type"] = "package", ["path"] = "assetspkg/1.0.0" },
+                        ["Assets.Probe/2.0.0"] = new Dictionary<string, object> { ["type"] = "package", ["path"] = "assetspkgv2/1.0.0" },
+                    },
+                    ["projectFileDependencyGroups"] = new Dictionary<string, object>
+                    {
+                        ["net10.0"] = new[] { "Assets.Probe >= 1.0.0" },
+                        ["net8.0"] = new[] { "Assets.Probe >= 1.0.0" },
+                    },
+                    ["packageFolders"] = new Dictionary<string, object>
+                    {
+                        [packagesRoot.Replace('\\', '/') + "/"] = new Dictionary<string, object>(),
+                    },
+                    ["project"] = new Dictionary<string, object>
+                    {
+                        ["frameworks"] = new Dictionary<string, object>
+                        {
+                            ["net10.0"] = new Dictionary<string, object> { ["dependencies"] = dependency },
+                            ["net8.0"] = new Dictionary<string, object> { ["dependencies"] = dependency },
+                        },
+                    },
+                };
+                File.WriteAllText(assetsPath, JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+                File.SetLastWriteTimeUtc(assetsPath, DateTime.UtcNow.AddSeconds(generation));
+            }
+
+            WriteAssets("Assets.Probe/1.0.0", "lib/net10.0/AssetsProbe.dll", 1);
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "using AssetsProbe\n" +
+                "import AssetsProbe\n" +
+                "fn main() {\n" +
+                "    w = Widget(2)\n" +
+                "    w.\n" +
+                "    Widget.\n" +
+                "    AssetsProbe.Widget.\n" +
+                "    RefreshedApi.\n" +
+                "    LegacyApi.\n" +
+                "}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            Assert.False(File.Exists(Path.Combine(project, "veyra.lock.json")));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.DoesNotContain(snapshot.ConfigurationDiagnostics, d => d.Severity == Veyra.Core.Diagnostics.DiagnosticSeverity.Error);
+            Assert.Contains(snapshot.DependencyReferences, r => r.Replace('\\', '/').EndsWith("assetspkg/1.0.0/lib/net10.0/AssetsProbe.dll", StringComparison.Ordinal));
+            Assert.Contains("Value", Labels(features.Complete(path, OffsetOf(text, "w.\n", "w.".Length))));
+            Assert.Contains("Create", Labels(features.Complete(path, OffsetOf(text, "Widget.\n", "Widget.".Length))));
+            Assert.Contains("Create", Labels(features.Complete(path, OffsetOf(text, "AssetsProbe.Widget.\n", "AssetsProbe.Widget.".Length))));
+            Assert.DoesNotContain("Ping", Labels(features.Complete(path, OffsetOf(text, "RefreshedApi.\n", "RefreshedApi.".Length))));
+
+            // Replacing restored assets (as NuGet restore would) must invalidate references without touching the source.
+            WriteAssets("Assets.Probe/2.0.0", "lib/net10.0/AssetsProbe.dll", 2);
+            var refreshed = workspace.GetSnapshot(path);
+            Assert.NotEqual(snapshot.Key, refreshed.Key);
+            Assert.Contains(refreshed.DependencyReferences, r => r.Replace('\\', '/').EndsWith("assetspkgv2/1.0.0/lib/net10.0/AssetsProbe.dll", StringComparison.Ordinal));
+            Assert.Contains("Ping", Labels(features.Complete(path, OffsetOf(text, "RefreshedApi.\n", "RefreshedApi.".Length))));
+
+            // Switching target framework selects the matching target section from project.assets.json.
+            WritePackageManifest(project, "\"Assets.Probe\" = \"1.0.0\"", sourceDirectory, "net8.0");
+            var targetSnapshot = workspace.GetSnapshot(path);
+            Assert.NotEqual(refreshed.Key, targetSnapshot.Key);
+            Assert.Contains(targetSnapshot.DependencyReferences, r => r.Replace('\\', '/').EndsWith("assetspkg/1.0.0/lib/net8.0/OldProbe.dll", StringComparison.Ordinal));
+            Assert.Contains("Legacy", Labels(features.Complete(path, OffsetOf(text, "LegacyApi.\n", "LegacyApi.".Length))));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void WorkspaceResolvesProjectsPerDocumentInMultiProjectLayouts()
     {
         var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-multiroot-" + Guid.NewGuid().ToString("N"));

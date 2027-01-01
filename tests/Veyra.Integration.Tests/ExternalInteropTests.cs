@@ -1,9 +1,12 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Veyra.Cli;
 using Veyra.Core.Diagnostics;
+using Veyra.LanguageServer;
 using Xunit;
 
 namespace Veyra.Integration.Tests;
@@ -569,6 +572,142 @@ public class ExternalInteropTests
             Assert.True(File.Exists(Path.Combine(buildDirectory, "Raylib-cs.dll")));
             var nativeName = OperatingSystem.IsWindows() ? "raylib.dll" : OperatingSystem.IsMacOS() ? "libraylib.dylib" : "libraylib.so";
             Assert.True(File.Exists(Path.Combine(buildDirectory, nativeName)), $"Native library {nativeName} was not copied to the build output.");
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void ExactRaylibReproductionUsesProjectAssetsAndHasZeroLspErrors()
+    {
+        var nupkg = FindRaylibPackage();
+        if (nupkg is null) return;
+
+        var root = NewTempDirectory("veyra-raylib-exact-");
+        var originalHome = Environment.GetEnvironmentVariable("VEYRA_HOME");
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            Environment.SetEnvironmentVariable("VEYRA_HOME", Path.Combine(root, "home"));
+            Directory.SetCurrentDirectory(root);
+            Assert.Equal(0, Cli("new", "raydemo").ExitCode);
+            var project = Path.Combine(root, "raydemo");
+            Directory.SetCurrentDirectory(project);
+            var sourceDirectory = Path.Combine(root, "nuget-source");
+            Directory.CreateDirectory(sourceDirectory);
+            File.Copy(nupkg, Path.Combine(sourceDirectory, "Raylib-cs.8.1.0.nupkg"), overwrite: true);
+            File.AppendAllText(Path.Combine(project, "veyra.toml"),
+                $"\n[packages]\nlocal = \"{sourceDirectory.Replace("\\", "\\\\")}\"\n");
+            var add = Cli("add", "Raylib-cs@8.1.0");
+            Assert.True(add.ExitCode == 0, add.Err);
+
+            var assetsPath = Path.Combine(project, "obj", "project.assets.json");
+            Assert.True(File.Exists(assetsPath), "Restore must generate obj/project.assets.json.");
+            var assetsJson = File.ReadAllText(assetsPath);
+            Assert.Contains("Raylib-cs/8.1.0", assetsJson);
+            Assert.Contains("lib/net10.0/Raylib-cs.dll", assetsJson);
+
+            var path = Path.Combine(project, "src", "main.vey");
+            var text = """
+                import Raylib_cs
+                import System.Numerics
+                using System.Numerics
+                using Raylib_cs
+
+                const screenWidth = 1280
+                const screenHeight = 720
+
+                fn main() {
+                    InitWindow(screenWidth, screenHeight, "Veyra + Raylib-cs")
+                    SetTargetFPS(60)
+
+                    player = Vector2(640, 360)
+                    speed = 300.0
+
+                    while (!WindowShouldClose()) {
+                        dt: float = GetFrameTime()
+
+                        if (IsKeyDown(KeyboardKey.W)) {
+                            player.Y -= speed * dt
+                        }
+
+                        BeginDrawing()
+                        ClearBackground(Color.DarkBlue)
+                        DrawText("Built with Veyra!", 20, 20, 30, Color.White)
+                        DrawCircleV(player, 20, Color(230, 230, 250))
+                        DrawFPS(20, 60)
+                        EndDrawing()
+                    }
+
+                    CloseWindow()
+                }
+                main()
+                """;
+            File.WriteAllText(path, text);
+
+            // The compiler and LSP must both consume obj/project.assets.json even without a Veyra lock file.
+            File.Delete(Path.Combine(project, "veyra.lock.json"));
+            var check = Cli("check");
+            Assert.True(check.ExitCode == 0, check.Err);
+            var build = Cli("build");
+            Assert.True(build.ExitCode == 0, build.Err);
+            var buildDirectory = Path.Combine(project, "build", "debug");
+            Assert.True(File.Exists(Path.Combine(buildDirectory, "Raylib-cs.dll")));
+            var nativeName = OperatingSystem.IsWindows() ? "raylib.dll" : OperatingSystem.IsMacOS() ? "libraylib.dylib" : "libraylib.so";
+            Assert.True(File.Exists(Path.Combine(buildDirectory, nativeName)), $"Native library {nativeName} was not copied from project.assets.json.");
+
+            var workspace = new VeyraWorkspace();
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            var features = new LanguageFeatures(workspace);
+            var diagnostics = features.DiagnosticsFor(path);
+            var errors = diagnostics.Where(d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1).ToList();
+            Assert.True(errors.Count == 0, "Exact Raylib reproduction produced LSP errors: " +
+                string.Join(" | ", errors.Select(d => JsonSerializer.Serialize(d, JsonRpcConnection.JsonOptions))));
+            var snapshot = workspace.GetSnapshot(path);
+            Assert.DoesNotContain(snapshot.ConfigurationDiagnostics, d => d.Severity == Veyra.Core.Diagnostics.DiagnosticSeverity.Error);
+            Assert.Contains(snapshot.DependencyReferences, r => r.EndsWith("Raylib-cs.dll", StringComparison.Ordinal));
+
+            int Offset(string value, string needle, int extra = 0)
+            {
+                var index = value.IndexOf(needle, StringComparison.Ordinal);
+                Assert.True(index >= 0, "Needle not found: " + needle);
+                return index + extra;
+            }
+            List<string> Labels(object completion)
+            {
+                var node = JsonSerializer.SerializeToNode(completion, JsonRpcConnection.JsonOptions)!;
+                return node["items"]!.AsArray().Select(i => i!["label"]!.GetValue<string>()).ToList();
+            }
+
+            var probePath = Path.Combine(project, "src", "probe.vey");
+            var probeText =
+                "import Raylib_cs\n" +
+                "import System.Numerics\n" +
+                "using System.Numerics\n" +
+                "using Raylib_cs\n\n" +
+                "fn probe() {\n" +
+                "    player = Vector2(640, 360)\n" +
+                "    Color.\n" +
+                "    player.\n" +
+                "    Init\n" +
+                "    Raylib.\n" +
+                "}\n";
+            File.WriteAllText(probePath, probeText);
+            workspace.Open(new Uri(probePath).AbsoluteUri, probePath, probeText, 2);
+            Assert.Contains("White", Labels(features.Complete(probePath, Offset(probeText, "Color.\n", "Color.".Length))));
+            Assert.Contains("DarkBlue", Labels(features.Complete(probePath, Offset(probeText, "Color.\n", "Color.".Length))));
+            var playerLabels = Labels(features.Complete(probePath, Offset(probeText, "player.\n", "player.".Length)));
+            Assert.Contains("X", playerLabels);
+            Assert.Contains("Y", playerLabels);
+            Assert.Contains("InitWindow", Labels(features.Complete(probePath, Offset(probeText, "Init\n", "Init".Length))));
+            Assert.Contains("InitWindow", Labels(features.Complete(probePath, Offset(probeText, "Raylib.\n", "Raylib.".Length))));
+            var hover = JsonSerializer.SerializeToNode(features.Hover(path, Offset(text, "InitWindow", 1)), JsonRpcConnection.JsonOptions);
+            Assert.Contains("InitWindow", hover!["contents"]!["value"]!.GetValue<string>());
         }
         finally
         {

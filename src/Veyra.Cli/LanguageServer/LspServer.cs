@@ -358,6 +358,10 @@ public sealed class LspServer
                 return path is null ? Array.Empty<object>() : _features.Format(path);
             }
             case "textDocument/rangeFormatting":
+            {
+                var path = DocumentPath(@params);
+                return path is null ? Array.Empty<object>() : _features.Format(path);
+            }
             case "textDocument/semanticTokens/full":
             {
                 var path = DocumentPath(@params);

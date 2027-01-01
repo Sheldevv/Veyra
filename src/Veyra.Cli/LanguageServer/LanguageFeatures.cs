@@ -18,11 +18,12 @@ public sealed class CompletionItemDto
     public string Label { get; set; } = "";
     public int Kind { get; set; }
     public string? Detail { get; set; }
+    public string? Documentation { get; set; }
     public string? SortText { get; set; }
     public string? InsertText { get; set; }
 }
 
-public sealed class LanguageFeatures
+public sealed partial class LanguageFeatures
 {
     private readonly VeyraWorkspace _workspace;
     private readonly object _occLock = new();
@@ -196,6 +197,10 @@ public sealed class LanguageFeatures
             if (diagnostic.Span.Length > 0 && diagnostic.Span.Start + diagnostic.Span.Length > text.Length) continue;
             result.Add(ToLspDiagnostic(diagnostic, map));
         }
+        foreach (var diagnostic in snapshot.ConfigurationDiagnostics)
+        {
+            result.Add(ToLspDiagnostic(diagnostic, new LineMap("")));
+        }
         return result;
     }
 
@@ -225,41 +230,9 @@ public sealed class LanguageFeatures
         if ((trimmedLine.StartsWith("using ", StringComparison.Ordinal) || trimmedLine.StartsWith("import ", StringComparison.Ordinal)) &&
             !trimmedLine.Contains('"'))
         {
-            var afterVerb = trimmedLine[(trimmedLine.IndexOf(' ') + 1)..];
-            if (!afterVerb.Contains(" as ", StringComparison.Ordinal))
-            {
-                var typedNamespace = afterVerb.Trim();
-                var partialNamespace = typedNamespace.EndsWith(".", StringComparison.Ordinal);
-                void AddNamespaceItem(string fullName, string detail, string sort)
-                {
-                    if (partialNamespace)
-                    {
-                        if (!fullName.StartsWith(typedNamespace, StringComparison.Ordinal) || fullName.Length == typedNamespace.Length) return;
-                        var label = fullName[typedNamespace.Length..];
-                        items.Add(new CompletionItemDto { Label = label, Kind = 9, Detail = detail, SortText = sort + label });
-                    }
-                    else
-                    {
-                        items.Add(new CompletionItemDto { Label = fullName, Kind = 9, Detail = detail, SortText = sort + fullName });
-                    }
-                }
-                foreach (var ns in snapshot.DeclaredNamespaces) AddNamespaceItem(ns, "namespace", "0_");
-                foreach (var ns in snapshot.ImportedNamespaces) AddNamespaceItem(ns, "imported .NET namespace", "1_");
-                foreach (var ns in KnownDotNetNamespaces) AddNamespaceItem(ns, ".NET namespace", "1_");
-                foreach (var module in StandardLibrary.ModuleNames)
-                {
-                    var fullModule = "std." + module;
-                    if (partialNamespace && typedNamespace == "std.")
-                        items.Add(new CompletionItemDto { Label = module, Kind = 9, Detail = "standard library module", SortText = "2_" + module });
-                    else if (!partialNamespace)
-                        items.Add(new CompletionItemDto { Label = fullModule, Kind = 9, Detail = "standard library module", SortText = "2_" + fullModule });
-                }
-                var namespacePrefix = IdentifierPrefixRegex.Match(lineBefore).Groups["prefix"].Value;
-                var filteredNamespaces = namespacePrefix.Length > 0
-                    ? items.Where(i => i.Label.StartsWith(namespacePrefix, StringComparison.OrdinalIgnoreCase)).ToList()
-                    : items;
-                return new { isIncomplete = false, items = Dedupe(filteredNamespaces) };
-            }
+            var directiveItems = UsingDirectiveCompletions(snapshot, trimmedLine);
+            if (directiveItems is not null)
+                return new { isIncomplete = false, items = Dedupe(directiveItems) };
         }
 
         var memberMatch = MemberAccessRegex.Match(lineBefore);
@@ -313,6 +286,7 @@ public sealed class LanguageFeatures
             items.Add(new CompletionItemDto { Label = ns, Kind = 9, Detail = "namespace", SortText = "2_" + ns });
         foreach (var ns in snapshot.ImportedNamespaces)
             items.Add(new CompletionItemDto { Label = ns, Kind = 9, Detail = "imported namespace", SortText = "2_" + ns });
+        if (model is not null) AddDotNetCompletionItems(snapshot, items);
 
         if (snapshot.UsesStd)
         {
@@ -446,28 +420,14 @@ public sealed class LanguageFeatures
             owner = typeReceiver;
             staticAccess = true;
         }
-        else if (snapshot.DeclaredNamespaces.Contains(receiver))
+        else if (TryExternalReceiverCompletions(snapshot, path, offset, receiver, prefix, items, out var externalResult))
         {
-            if (model is not null)
-            {
-                foreach (var fn in model.Functions.Where(f => f.Namespace == receiver))
-                    items.Add(new CompletionItemDto { Label = fn.Name, Kind = 3, Detail = Signature(fn), SortText = "1_" + fn.Name });
-            }
-            return Filter(items, prefix);
-        }
-        else if (receiver.StartsWith("std.", StringComparison.Ordinal) && StdModuleSymbols.TryGetValue(receiver["std.".Length..], out var stdReceiverSymbols))
-        {
-            AddStdModuleItems(items, receiver["std.".Length..], stdReceiverSymbols);
-            return Filter(items, prefix);
-        }
-        else if (!receiver.Contains('.') && model is not null && model.StdModules.Contains(receiver) && StdModuleSymbols.TryGetValue(receiver, out var moduleReceiverSymbols))
-        {
-            AddStdModuleItems(items, receiver, moduleReceiverSymbols);
-            return Filter(items, prefix);
+            return externalResult;
         }
         else if (model is not null)
         {
-            var receiverType = ReceiverTypeFromOccurrences(snapshot, path, offset, lastSegment);
+            var receiverType = ResolveReceiverTypeAt(snapshot, path, offset, receiver, lastSegment);
+            try { File.AppendAllText("/tmp/lspdebug.log", $"  receiverType={receiverType?.GetType().Name ?? "null"} display={receiverType?.DisplayName} csharp={(receiverType as ExternalType)?.CSharpName} info={(receiverType is ExternalType et ? snapshot.Model?.Metadata?.FindTypeByCSharpName(et)?.DisplayName : null)}\n"); } catch { }
             if (receiverType is ClassType ct) owner = ct.Symbol;
             else if (receiverType is StructType st) owner = st.Symbol;
             else if (receiverType is EnumType et)
@@ -475,7 +435,15 @@ public sealed class LanguageFeatures
                 AddEnumMembers(items, et.Symbol);
                 return Filter(items, prefix);
             }
-            else if (receiverType is ExternalType) return new List<CompletionItemDto>();
+            else if (receiverType is ExternalType external)
+            {
+                if (model.Metadata is { } resolver && resolver.FindTypeByCSharpName(external) is { } info)
+                {
+                    AddExternalMembers(items, resolver, info, staticOnly: false);
+                    return Filter(items, prefix);
+                }
+                return Filter(items, prefix);
+            }
         }
 
         if (owner is null)
@@ -695,13 +663,23 @@ public sealed class LanguageFeatures
         if (occurrence is not null)
         {
             string? markdown = null;
-            if (occurrence.Symbol is not null) markdown = DescribeSymbol(occurrence.Symbol);
-            else if (occurrence.NamespaceName is not null) markdown = $"namespace {occurrence.NamespaceName}";
+            string? kind = null;
+            if (occurrence.Symbol is not null)
+            {
+                markdown = DescribeSymbol(occurrence.Symbol);
+                kind = DescribeSymbolKind(occurrence.Symbol);
+            }
+            else if (occurrence.NamespaceName is not null)
+            {
+                markdown = $"namespace {occurrence.NamespaceName}";
+                kind = "namespace";
+            }
             if (markdown is not null)
             {
+                var value = "```veyra\n" + markdown + "\n```" + (kind is null ? "" : "\nKind: " + kind);
                 return new
                 {
-                    contents = new { kind = "markdown", value = "```veyra\n" + markdown + "\n```" },
+                    contents = new { kind = "markdown", value },
                     range = RangeIn(snapshot, occurrence.Span),
                 };
             }
@@ -721,6 +699,15 @@ public sealed class LanguageFeatures
             {
                 contents = new { kind = "markdown", value = "```veyra\nimport " + import.Target + "\n```\n" + kind },
                 range = RangeIn(snapshot, import.Span),
+            };
+        }
+        var externalHover = DescribeExternalAt(snapshot, actual, offset);
+        if (externalHover is not null)
+        {
+            return new
+            {
+                contents = new { kind = "markdown", value = externalHover.Value.Markdown },
+                range = RangeIn(snapshot, externalHover.Value.Span),
             };
         }
         // Fallback: resolve identifier text against declarations.

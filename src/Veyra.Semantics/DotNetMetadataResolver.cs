@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Veyra.Core.Types;
@@ -24,6 +27,8 @@ public sealed class ExternalTypeInfo
         IsEnum = symbol.TypeKind == RoslynTypeKind.Enum;
     }
 
+    public string? Documentation => DotNetMetadataResolver.GetDocumentationText(Symbol);
+
     public ExternalType ToVeyraType() => new(CSharpName, DisplayName, IsValueType);
 }
 
@@ -46,12 +51,15 @@ public sealed class ExternalMethodInfo
     public bool IsGeneric { get; init; }
     public VeyraType ReturnType { get; init; } = PrimitiveType.Void;
     public List<ExternalParameterInfo> Parameters { get; init; } = new();
+    public string? Documentation => DotNetMetadataResolver.GetDocumentationText(Symbol);
 }
 
 public sealed class ExternalConstructorInfo
 {
     public ExternalTypeInfo DeclaringType { get; init; } = null!;
+    public IMethodSymbol? Symbol { get; init; }
     public List<ExternalParameterInfo> Parameters { get; init; } = new();
+    public string? Documentation => Symbol is null ? null : DotNetMetadataResolver.GetDocumentationText(Symbol);
 }
 
 public sealed class ExternalMemberInfo
@@ -63,6 +71,47 @@ public sealed class ExternalMemberInfo
     public bool IsWritable { get; init; }
     public bool IsField { get; init; }
     public bool IsEnumMember { get; init; }
+    public ISymbol? Symbol { get; init; }
+    public string? Documentation => Symbol is null ? null : DotNetMetadataResolver.GetDocumentationText(Symbol);
+}
+
+/// <summary>Loads XML documentation from a sibling .xml file next to a metadata assembly.</summary>
+internal sealed class FileXmlDocumentationProvider : DocumentationProvider
+{
+    private readonly string _path;
+    private readonly object _gate = new();
+    private Dictionary<string, string>? _members;
+
+    public FileXmlDocumentationProvider(string path) => _path = path;
+
+    protected override string? GetDocumentationForSymbol(string documentationMemberID, CultureInfo preferredCulture, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            if (_members is null)
+            {
+                _members = new Dictionary<string, string>(StringComparer.Ordinal);
+                try
+                {
+                    var document = XDocument.Load(_path);
+                    foreach (var member in document.Descendants("member"))
+                    {
+                        var name = member.Attribute("name")?.Value;
+                        if (!string.IsNullOrEmpty(name)) _members[name!] = member.ToString(SaveOptions.DisableFormatting);
+                    }
+                }
+                catch
+                {
+                    // Missing or malformed XML documentation is optional.
+                }
+            }
+            return _members.TryGetValue(documentationMemberID, out var value) ? value : null;
+        }
+    }
+
+    public override bool Equals(object? obj) => obj is FileXmlDocumentationProvider other && other._path == _path;
+
+    public override int GetHashCode() => _path.GetHashCode(StringComparison.Ordinal);
 }
 
 /// <summary>Resolves .NET types and members from metadata using Roslyn.</summary>
@@ -94,7 +143,14 @@ public sealed class DotNetMetadataResolver
         {
             try
             {
-                references.Add(MetadataReference.CreateFromFile(path));
+                DocumentationProvider? documentation = null;
+                var xmlPath = Path.ChangeExtension(path, ".xml");
+                if (File.Exists(xmlPath))
+                {
+                    try { documentation = new FileXmlDocumentationProvider(xmlPath); }
+                    catch { documentation = null; }
+                }
+                references.Add(MetadataReference.CreateFromFile(path, documentation: documentation));
             }
             catch (Exception)
             {
@@ -296,18 +352,105 @@ public sealed class DotNetMetadataResolver
         return false;
     }
 
-    public ExternalTypeInfo? FindTypeByCSharpName(ExternalType type)
+    public ExternalTypeInfo? FindTypeByCSharpName(ExternalType type) => FindTypeByCSharpName(type.CSharpName);
+
+    /// <summary>Finds a type by its C# reference name (with or without the <c>global::</c> prefix).</summary>
+    public ExternalTypeInfo? FindTypeByCSharpName(string csharpName)
     {
         foreach (var info in _infoBySymbol.Values)
         {
-            if (info.CSharpName == type.CSharpName) return info;
+            if (info.CSharpName == csharpName) return info;
         }
-        var csharp = type.CSharpName;
-        if (!csharp.StartsWith("global::", StringComparison.Ordinal)) return null;
-        var metadataName = csharp["global::".Length..];
+        var metadataName = csharpName.StartsWith("global::", StringComparison.Ordinal)
+            ? csharpName["global::".Length..]
+            : csharpName;
         if (metadataName.Contains('<')) return null;
         var symbol = FindTypeSymbol(metadataName);
         return symbol is null ? null : GetInfo(symbol);
+    }
+
+    /// <summary>Returns every namespace in the loaded metadata (for editor namespace completion).</summary>
+    public IReadOnlyList<string> GetAllNamespaces()
+    {
+        var results = new List<string>();
+        void Visit(INamespaceSymbol ns, string prefix)
+        {
+            foreach (var child in ns.GetNamespaceMembers())
+            {
+                var name = prefix.Length == 0 ? child.Name : prefix + "." + child.Name;
+                results.Add(name);
+                Visit(child, name);
+            }
+        }
+        Visit(_compilation.GlobalNamespace, "");
+        results.Sort(StringComparer.Ordinal);
+        return results;
+    }
+
+    /// <summary>Extracts plain-text documentation from an XML documentation comment.</summary>
+    public static string? GetDocumentationText(ISymbol symbol)
+    {
+        try
+        {
+            var xml = symbol.GetDocumentationCommentXml(expandIncludes: true);
+            if (string.IsNullOrWhiteSpace(xml)) return null;
+            var document = XDocument.Parse(xml);
+            var member = document.Root?.Name.LocalName == "member" ? document.Root : document.Root?.Element("member");
+            if (member is null) return null;
+            var lines = new List<string>();
+            foreach (var name in new[] { "summary", "remarks", "returns" })
+            {
+                var element = member.Element(name);
+                if (element is null) continue;
+                var text = DocumentationElementText(element);
+                if (!string.IsNullOrWhiteSpace(text)) lines.Add(name == "returns" ? "Returns: " + text : text);
+            }
+            foreach (var parameter in member.Elements("param"))
+            {
+                var text = DocumentationElementText(parameter);
+                var name = parameter.Attribute("name")?.Value;
+                if (!string.IsNullOrWhiteSpace(text) && !string.IsNullOrEmpty(name)) lines.Add($"@param {name}: {text}");
+            }
+            return lines.Count == 0 ? null : string.Join("\n", lines);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string DocumentationElementText(XElement element)
+    {
+        var builder = new StringBuilder();
+        foreach (var node in element.DescendantNodes())
+        {
+            if (node is XText text)
+            {
+                builder.Append(text.Value);
+            }
+            else if (node is XElement child && child.Name.LocalName == "see")
+            {
+                var cref = child.Attribute("cref")?.Value;
+                if (!string.IsNullOrEmpty(cref))
+                {
+                    var cut = cref!.LastIndexOfAny(new[] { ':', '.', '+' });
+                    builder.Append(cut >= 0 ? cref[(cut + 1)..] : cref);
+                }
+                else if (!child.IsEmpty)
+                {
+                    builder.Append(child.Value);
+                }
+            }
+            else if (node is XElement line && line.Name.LocalName is "br" or "para")
+            {
+                builder.Append(' ');
+            }
+        }
+        var raw = builder.ToString();
+        var parts = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => string.Join(' ', line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)))
+            .Where(line => line.Length > 0);
+        return string.Join(" ", parts);
     }
 
     public ExternalTypeInfo GetInfo(INamedTypeSymbol symbol)
@@ -339,9 +482,15 @@ public sealed class DotNetMetadataResolver
 
     public static int NameMatchPenalty(string veyraName, string csharpName) => veyraName == csharpName ? 0 : 1;
 
-    public IReadOnlyList<ExternalMethodInfo> FindMethods(ExternalTypeInfo type, string veyraName, bool staticOnly)
+    public IReadOnlyList<ExternalMethodInfo> FindMethods(ExternalTypeInfo type, string veyraName, bool staticOnly) =>
+        FindMethodsInternal(type, NameCandidates(veyraName).ToHashSet(StringComparer.Ordinal), staticOnly, exactStatic: false);
+
+    /// <summary>Returns all public methods of a type, optionally restricted to static or instance methods.</summary>
+    public IReadOnlyList<ExternalMethodInfo> GetMethods(ExternalTypeInfo type, bool? staticOnly) =>
+        FindMethodsInternal(type, null, staticOnly ?? false, exactStatic: staticOnly is not null);
+
+    private IReadOnlyList<ExternalMethodInfo> FindMethodsInternal(ExternalTypeInfo type, HashSet<string>? candidates, bool staticOnly, bool exactStatic)
     {
-        var candidates = NameCandidates(veyraName).ToList();
         var results = new List<ExternalMethodInfo>();
         for (var current = type.Symbol; current is not null; current = current.BaseType)
         {
@@ -349,9 +498,9 @@ public sealed class DotNetMetadataResolver
             {
                 if (member is not IMethodSymbol method) continue;
                 if (method.MethodKind != MethodKind.Ordinary) continue;
-                if (!candidates.Contains(method.Name)) continue;
+                if (candidates is not null && !candidates.Contains(method.Name)) continue;
                 if (method.DeclaredAccessibility != Accessibility.Public) continue;
-                if (staticOnly && !method.IsStatic) continue;
+                if (exactStatic ? method.IsStatic != staticOnly : staticOnly && !method.IsStatic) continue;
                 if (method.IsGenericMethod) continue;
                 if (method.ReturnsByRef || method.ReturnsByRefReadonly) continue;
                 if (method.Parameters.Any(p => p.RefKind is RefKind.Ref or RefKind.Out or RefKind.In)) continue;
@@ -410,21 +559,26 @@ public sealed class DotNetMetadataResolver
                 });
             }
             if (skip) continue;
-            results.Add(new ExternalConstructorInfo { DeclaringType = type, Parameters = parameters });
+            results.Add(new ExternalConstructorInfo { DeclaringType = type, Symbol = member, Parameters = parameters });
         }
         return results;
     }
 
-    public IReadOnlyList<ExternalMemberInfo> FindProperties(ExternalTypeInfo type, string veyraName, bool? staticOnly)
+    public IReadOnlyList<ExternalMemberInfo> FindProperties(ExternalTypeInfo type, string veyraName, bool? staticOnly) =>
+        FindPropertiesInternal(type, NameCandidates(veyraName).ToHashSet(StringComparer.Ordinal), staticOnly);
+
+    public IReadOnlyList<ExternalMemberInfo> GetProperties(ExternalTypeInfo type, bool staticOnly) =>
+        FindPropertiesInternal(type, null, staticOnly);
+
+    private IReadOnlyList<ExternalMemberInfo> FindPropertiesInternal(ExternalTypeInfo type, HashSet<string>? candidates, bool? staticOnly)
     {
-        var candidates = NameCandidates(veyraName).ToList();
         var results = new List<ExternalMemberInfo>();
         for (var current = type.Symbol; current is not null; current = current.BaseType)
         {
             foreach (var member in current.GetMembers())
             {
                 if (member is not IPropertySymbol property) continue;
-                if (!candidates.Contains(property.Name)) continue;
+                if (candidates is not null && !candidates.Contains(property.Name)) continue;
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (staticOnly is not null && property.IsStatic != staticOnly.Value) continue;
                 if (property.Parameters.Length > 0) continue;
@@ -438,22 +592,28 @@ public sealed class DotNetMetadataResolver
                     IsStatic = property.IsStatic,
                     IsWritable = property.SetMethod is not null && property.SetMethod.DeclaredAccessibility == Accessibility.Public,
                     IsField = false,
+                    Symbol = property,
                 });
             }
         }
         return results;
     }
 
-    public IReadOnlyList<ExternalMemberInfo> FindFields(ExternalTypeInfo type, string veyraName, bool? staticOnly)
+    public IReadOnlyList<ExternalMemberInfo> FindFields(ExternalTypeInfo type, string veyraName, bool? staticOnly) =>
+        FindFieldsInternal(type, NameCandidates(veyraName).ToHashSet(StringComparer.Ordinal), staticOnly);
+
+    public IReadOnlyList<ExternalMemberInfo> GetFields(ExternalTypeInfo type, bool staticOnly) =>
+        FindFieldsInternal(type, null, staticOnly);
+
+    private IReadOnlyList<ExternalMemberInfo> FindFieldsInternal(ExternalTypeInfo type, HashSet<string>? candidates, bool? staticOnly)
     {
-        var candidates = NameCandidates(veyraName).ToList();
         var results = new List<ExternalMemberInfo>();
         for (var current = type.Symbol; current is not null; current = current.BaseType)
         {
             foreach (var member in current.GetMembers())
             {
                 if (member is not IFieldSymbol field) continue;
-                if (!candidates.Contains(field.Name)) continue;
+                if (candidates is not null && !candidates.Contains(field.Name)) continue;
                 if (field.DeclaredAccessibility != Accessibility.Public) continue;
                 if (staticOnly is not null && field.IsStatic != staticOnly.Value) continue;
                 if (field.Type.TypeKind == RoslynTypeKind.Pointer) continue;
@@ -466,6 +626,7 @@ public sealed class DotNetMetadataResolver
                     IsWritable = !field.IsReadOnly && !field.IsConst,
                     IsField = true,
                     IsEnumMember = field.IsConst && field.ContainingType.TypeKind == RoslynTypeKind.Enum,
+                    Symbol = field,
                 });
             }
         }

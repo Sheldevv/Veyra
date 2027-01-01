@@ -87,7 +87,10 @@ public static class SdkBuild
             if (!File.Exists(asset.SourcePath)) continue;
             var resourceName = "veyra.assets/" + asset.Key.Replace('\\', '/');
             references.AppendLine($"    <EmbeddedResource Include=\"{SecurityElement.Escape(asset.SourcePath)}\" LogicalName=\"{SecurityElement.Escape(resourceName)}\" />");
-            references.AppendLine($"    <Content Include=\"{SecurityElement.Escape(asset.SourcePath)}\" Link=\"{SecurityElement.Escape(asset.Key)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
+            // Single-file bundles embed project assets as manifest resources and must not leave
+            // loose copies next to the executable. Non-single-file and AOT outputs keep loose files.
+            if (!options.SingleFile || options.Aot)
+                references.AppendLine($"    <Content Include=\"{SecurityElement.Escape(asset.SourcePath)}\" Link=\"{SecurityElement.Escape(asset.Key)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
         }
         var debugSymbols = options.Configuration.Equals("Debug", StringComparison.OrdinalIgnoreCase);
         var properties = new StringBuilder();
@@ -116,7 +119,11 @@ public static class SdkBuild
         {
             properties.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
             properties.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
-            properties.AppendLine("    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>");
+            // User applications do not need framework assemblies on disk: Roslyn is only
+            // required by the compiler/LSP, which set IncludeAllContentForSelfExtract=true
+            // in scripts/package-release.sh. Self-contained bundles can be compressed.
+            if (options.SelfContained == true)
+                properties.AppendLine("    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>");
         }
         if (options.Aot)
         {

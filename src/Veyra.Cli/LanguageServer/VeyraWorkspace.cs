@@ -51,6 +51,8 @@ public sealed class AnalysisSnapshot
     public IReadOnlySet<string> DeclaredNamespaces { get; init; } = new HashSet<string>();
     public IReadOnlySet<string> ImportedNamespaces { get; init; } = new HashSet<string>();
     public bool UsesStd { get; init; }
+    /// <summary>Manifest and dependency diagnostics that are not attached to a source file.</summary>
+    public IReadOnlyList<Diagnostic> ConfigurationDiagnostics { get; init; } = Array.Empty<Diagnostic>();
 
     public IEnumerable<Diagnostic> DiagnosticsFor(string path) =>
         Diagnostics.Where(d => PathsEqual(d.Span.FilePath, path));
@@ -289,6 +291,7 @@ public sealed class VeyraWorkspace
                     Manifest = manifest,
                     Key = "empty:" + profile.Name,
                     UsesStd = false,
+                    ConfigurationDiagnostics = manifestBag.Items.ToList(),
                 };
                 return empty;
             }
@@ -412,6 +415,7 @@ public sealed class VeyraWorkspace
                 DeclaredNamespaces = namespaces,
                 ImportedNamespaces = imported,
                 UsesStd = usesStd,
+                ConfigurationDiagnostics = manifestBag.Items.ToList(),
             };
             _lastSnapshot = snapshot;
             _lastKey = key;

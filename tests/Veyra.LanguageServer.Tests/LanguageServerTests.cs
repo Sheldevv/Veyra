@@ -884,6 +884,439 @@ public class LanguageServerTests
         finally { Directory.Delete(root, true); }
     }
 
+    private static string? FindRaylibPackage()
+    {
+        var candidates = new List<string>();
+        var fromEnvironment = Environment.GetEnvironmentVariable("VEYRA_RAYLIB_NUPKG");
+        if (!string.IsNullOrWhiteSpace(fromEnvironment)) candidates.Add(fromEnvironment!);
+        candidates.Add(Path.Combine(Path.GetTempPath(), "nuget", "Raylib-cs.8.1.0.nupkg"));
+        candidates.Add(Path.Combine(Path.GetTempPath(), "nugetsrc", "Raylib-cs.8.1.0.nupkg"));
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static (int ExitCode, string Out, string Err) RunCli(params string[] args)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var exitCode = Veyra.Cli.Program.Run(args, stdout, stderr);
+        return (exitCode, stdout.ToString(), stderr.ToString());
+    }
+
+    [Fact]
+    public void CompletionHandlesUsingDirectivesDotNetNamespacesAliasesAndMemberDots()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text =
+                "using System.Numerics\n" +
+                "using System.Text\n" +
+                "using N = System.Numerics\n" +
+                "using m = std.math\n\n" +
+                "fn add(a: int, b: int) -> int { return a + b }\n\n" +
+                "fn main() {\n" +
+                "    v = Vector2(1, 2)\n" +
+                "    x = v.X\n" +
+                "    sb = StringBuilder()\n" +
+                "    sb.Append(\"x\")\n" +
+                "    n = N.Vector2(0, 0)\n" +
+                "    q = System.Text.StringBuilder()\n" +
+                "    print(add(1, 2) + x + sb.Length + n.X + q.Length)\n" +
+                "}\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            // Completion after a using/import keyword includes .NET namespaces, std modules and aliases.
+            var usingLabels = Labels(features.Complete(path, OffsetOf(text, "using System.Numerics", "using ".Length)));
+            Assert.Contains("System.Numerics", usingLabels);
+            Assert.Contains("System.Text", usingLabels);
+            Assert.Contains("std.math", usingLabels);
+            Assert.Contains("N", usingLabels);
+            Assert.Contains("m", usingLabels);
+
+            // Imported .NET types are suggested by prefix.
+            var vectorLabels = Labels(features.Complete(path, OffsetOf(text, "Vector2(1, 2)", "Vector".Length)));
+            Assert.Contains("Vector2", vectorLabels);
+
+            // External .NET members are suggested after a member-access dot and filtered by prefix.
+            var memberLabels = Labels(features.Complete(path, OffsetOf(text, "v.X", "v.".Length)));
+            Assert.Contains("X", memberLabels);
+            Assert.Contains("Y", memberLabels);
+            var prefixLabels = Labels(features.Complete(path, OffsetOf(text, "v.X", "v.X".Length)));
+            Assert.Contains("X", prefixLabels);
+            Assert.DoesNotContain("Y", prefixLabels);
+            Assert.Contains("Append", Labels(features.Complete(path, OffsetOf(text, "sb.Append", "sb.".Length))));
+
+            // Namespace aliases and fully qualified .NET namespaces list their types after a dot.
+            Assert.Contains("Vector2", Labels(features.Complete(path, OffsetOf(text, "N.Vector2", "N.".Length))));
+            Assert.Contains("StringBuilder", Labels(features.Complete(path, OffsetOf(text, "System.Text.StringBuilder", "System.Text.".Length))));
+
+            // Partial using directives complete namespace segments and alias targets.
+            var partial = "using System.\nfn main() {\n}\n";
+            workspace.Change(new Uri(path).AbsoluteUri, path, new[] { new JsonContentChange { Text = partial } }, 2);
+            workspace.Invalidate();
+            var partialLabels = Labels(features.Complete(path, OffsetOf(partial, "using System.", "using System.".Length)));
+            Assert.Contains("Numerics", partialLabels);
+            Assert.Contains("Text", partialLabels);
+            var aliasPartial = "using N = System.\nfn main() {\n}\n";
+            workspace.Change(new Uri(path).AbsoluteUri, path, new[] { new JsonContentChange { Text = aliasPartial } }, 3);
+            workspace.Invalidate();
+            Assert.Contains("Numerics", Labels(features.Complete(path, OffsetOf(aliasPartial, "using N = System.", "using N = System.".Length))));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void HoverShowsLocalsFunctionsAndImportedDotNetTypesAndMembers()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text =
+                "using System.Numerics\n" +
+                "fn add(a: int, b: int) -> int {\n" +
+                "    return a + b\n" +
+                "}\n" +
+                "fn main() {\n" +
+                "    player = Vector2(640, 360)\n" +
+                "    n = add(1, 2)\n" +
+                "    print(player.X + n)\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+
+            var localHover = HoverText(features.Hover(path, OffsetOf(text, "player = Vector2", 1)));
+            Assert.Contains("player: Vector2", localHover);
+            Assert.Contains("Kind: local variable", localHover);
+            var parameterHover = HoverText(features.Hover(path, OffsetOf(text, "return a + b", "return ".Length)));
+            Assert.Contains("a: int", parameterHover);
+            Assert.Contains("Kind: parameter", parameterHover);
+            var functionHover = HoverText(features.Hover(path, OffsetOf(text, "add(a: int", 1)));
+            Assert.Contains("fn add(a: int, b: int) -> int", functionHover);
+            Assert.Contains("Kind: function", functionHover);
+            var typeHover = HoverText(features.Hover(path, OffsetOf(text, "Vector2(640", 1)));
+            Assert.Contains("struct Vector2", typeHover);
+            Assert.Contains("Kind: .NET struct", typeHover);
+            Assert.Contains("Namespace: System.Numerics", typeHover);
+            Assert.Contains("Vector2(x: float, y: float)", typeHover);
+            var memberHover = HoverText(features.Hover(path, OffsetOf(text, "player.X", "player.".Length + 1)));
+            Assert.Contains("field X: float", memberHover);
+            Assert.Contains("Kind: .NET field", memberHover);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void RaylibCompletionAndHoverUseRealMetadataAndXmlDocumentation()
+    {
+        var nupkg = FindRaylibPackage();
+        if (nupkg is null) return;
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-raylib-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var originalHome = Environment.GetEnvironmentVariable("VEYRA_HOME");
+        var originalCwd = Directory.GetCurrentDirectory();
+        try
+        {
+            Environment.SetEnvironmentVariable("VEYRA_HOME", Path.Combine(root, "home"));
+            Directory.SetCurrentDirectory(root);
+            Assert.Equal(0, RunCli("new", "raydemo").ExitCode);
+            var project = Path.Combine(root, "raydemo");
+            Directory.SetCurrentDirectory(project);
+            var sourceDirectory = Path.Combine(root, "nuget-source");
+            Directory.CreateDirectory(sourceDirectory);
+            File.Copy(nupkg, Path.Combine(sourceDirectory, "Raylib-cs.8.1.0.nupkg"), overwrite: true);
+            File.AppendAllText(Path.Combine(project, "veyra.toml"),
+                $"\n[packages]\nlocal = \"{sourceDirectory.Replace("\\", "\\\\")}\"\n");
+            var add = RunCli("add", "Raylib-cs@8.1.0");
+            Assert.True(add.ExitCode == 0, add.Err);
+
+            var path = Path.Combine(project, "src", "main.vey");
+            var text =
+                "using Raylib_cs\n" +
+                "using System.Numerics\n\n" +
+                "fn main() {\n" +
+                "    InitWindow(1280, 720, \"Test\")\n" +
+                "    SetTargetFPS(60)\n" +
+                "    player = Vector2(640, 360)\n" +
+                "    if (IsKeyDown(KeyboardKey.W)) {\n" +
+                "        player.Y -= 1.0\n" +
+                "        ClearBackground(Color.DarkBlue)\n" +
+                "        DrawCircleV(player, 20, Color(230, 230, 250))\n" +
+                "    }\n" +
+                "    CloseWindow()\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(path, text);
+            var (workspace, features) = Open((path, text));
+            workspace.Open(new Uri(path).AbsoluteUri, path, text, 1);
+            Assert.DoesNotContain(features.DiagnosticsFor(path), d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1);
+
+            // Raylib-cs static API completion from real metadata.
+            var setLabels = Labels(features.Complete(path, OffsetOf(text, "SetTargetFPS(60)", "Set".Length)));
+            Assert.Contains("SetTargetFPS", setLabels);
+            Assert.DoesNotContain("SetWindowSize", Labels(features.Complete(path, OffsetOf(text, "SetTargetFPS(60)", "SetTarget".Length))));
+            // Raylib-cs enum and struct member completion after a dot.
+            Assert.Contains("W", Labels(features.Complete(path, OffsetOf(text, "KeyboardKey.W", "KeyboardKey.".Length))));
+            Assert.Contains("DarkBlue", Labels(features.Complete(path, OffsetOf(text, "Color.DarkBlue", "Color.".Length))));
+            // Namespace completion from the using directive includes Raylib_cs.
+            Assert.Contains("Raylib_cs", Labels(features.Complete(path, OffsetOf(text, "using Raylib_cs", "using ".Length))));
+
+            // Hover uses real method signatures, parameter names and XML documentation.
+            var initHover = HoverText(features.Hover(path, OffsetOf(text, "InitWindow", 1)));
+            Assert.Contains("static fn InitWindow(width: int, height: int, title: string) -> void", initHover);
+            Assert.Contains("Kind: .NET static method", initHover);
+            Assert.Contains("Declaring type: Raylib", initHover);
+            Assert.Contains("Initialize window and OpenGL context", initHover);
+            var fpsHover = HoverText(features.Hover(path, OffsetOf(text, "SetTargetFPS", 1)));
+            Assert.Contains("SetTargetFPS(fps: int) -> void", fpsHover);
+            Assert.Contains("Set target FPS", fpsHover);
+            var enumHover = HoverText(features.Hover(path, OffsetOf(text, "KeyboardKey.W", "KeyboardKey.".Length + 1)));
+            Assert.Contains("enum member KeyboardKey.W", enumHover);
+            Assert.Contains("Kind: .NET enum member", enumHover);
+            var colorHover = HoverText(features.Hover(path, OffsetOf(text, "Color.DarkBlue", "Color.".Length + 1)));
+            Assert.Contains("static field DarkBlue: Color", colorHover);
+            Assert.Contains("Kind: .NET static field", colorHover);
+            var yHover = HoverText(features.Hover(path, OffsetOf(text, "player.Y", "player.".Length + 1)));
+            Assert.Contains("field Y: float", yHover);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Environment.SetEnvironmentVariable("VEYRA_HOME", originalHome);
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void MissingAndInvalidProjectConfigurationAreHandledWithoutCrashing()
+    {
+        var missingRoot = Path.Combine(Path.GetTempPath(), "veyra-lsp-missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(missingRoot, "src"));
+        var invalidRoot = NewTempProject("this is not valid veyra toml = [\n");
+        try
+        {
+            var missingPath = Path.Combine(missingRoot, "src", "main.vey");
+            var missingText = "fn main() {\n    x = 1\n    print(x)\n}\n";
+            File.WriteAllText(missingPath, missingText);
+            var (missingWorkspace, missingFeatures) = Open((missingPath, missingText));
+            missingWorkspace.Open(new Uri(missingPath).AbsoluteUri, missingPath, missingText, 1);
+            Assert.DoesNotContain(missingFeatures.DiagnosticsFor(missingPath), d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1);
+            Assert.Contains("x", Labels(missingFeatures.Complete(missingPath, OffsetOf(missingText, "x = 1", 1))));
+            Assert.Contains("x: int", HoverText(missingFeatures.Hover(missingPath, OffsetOf(missingText, "x = 1", 0))));
+
+            var invalidPath = Path.Combine(invalidRoot, "src", "main.vey");
+            var invalidText = "fn main() {\n    y = 2\n    print(y)\n}\n";
+            File.WriteAllText(invalidPath, invalidText);
+            var (invalidWorkspace, invalidFeatures) = Open((invalidPath, invalidText));
+            invalidWorkspace.Open(new Uri(invalidPath).AbsoluteUri, invalidPath, invalidText, 1);
+            var diagnostics = invalidFeatures.DiagnosticsFor(invalidPath);
+            Assert.Contains(diagnostics, d =>
+                JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["source"]!.GetValue<string>() == "veyra");
+            Assert.Contains("y", Labels(invalidFeatures.Complete(invalidPath, OffsetOf(invalidText, "y = 2", 1))));
+        }
+        finally
+        {
+            try { Directory.Delete(missingRoot, true); } catch { /* best effort */ }
+            try { Directory.Delete(invalidRoot, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void VeyraLspJsonRpcProvidesDotNetCompletionHoverDiagnosticsUpdatesAndMultipleDocuments()
+    {
+        var root = NewTempProject();
+        try
+        {
+            var utilPath = Path.Combine(root, "src", "util.vey");
+            var mainPath = Path.Combine(root, "src", "main.vey");
+            var utilText = "public fn helper(x: float) -> float {\n    return x\n}\n";
+            var mainText =
+                "import \"util.vey\"\n" +
+                "using System.Numerics\n\n" +
+                "fn add(a: int, b: int) -> int {\n" +
+                "    return a + b\n" +
+                "}\n\n" +
+                "fn main() {\n" +
+                "    player = Vector2(10, 20)\n" +
+                "    value = add(1, 2)\n" +
+                "    print(helper(player.X) + value)\n" +
+                "}\n" +
+                "main()\n";
+            File.WriteAllText(utilPath, utilText);
+            File.WriteAllText(mainPath, mainText);
+            var utilUri = new Uri(utilPath).AbsoluteUri;
+            var mainUri = new Uri(mainPath).AbsoluteUri;
+
+            static JsonObject Position(string text, string needle, int extra)
+            {
+                var index = OffsetOf(text, needle, extra);
+                var before = text[..index];
+                var line = before.Count(ch => ch == '\n');
+                var lineStart = before.LastIndexOf('\n');
+                return new JsonObject { ["line"] = line, ["character"] = index - (lineStart + 1) };
+            }
+
+            static List<string> CompletionItems(JsonObject response) =>
+                response["result"]!["items"]!.AsArray().Select(i => i!["label"]!.GetValue<string>()).ToList();
+
+            static JsonObject WaitForDiagnostics(RpcClient client, string uriContains, int? version)
+            {
+                for (var attempt = 0; attempt < 6; attempt++)
+                {
+                    var notification = client.WaitForNotification("textDocument/publishDiagnostics", uriContains, 4000);
+                    if (notification is null) break;
+                    if (version is null || notification["params"]?["version"]?.GetValue<int>() == version) return notification;
+                }
+                throw new Xunit.Sdk.XunitException("Expected diagnostics notification for " + uriContains);
+            }
+
+            using var client = new RpcClient(LocateCliDll(), "lsp", "--stdio");
+            var init = client.Request("initialize", new JsonObject
+            {
+                ["processId"] = null,
+                ["rootUri"] = new Uri(root).AbsoluteUri,
+                ["workspaceFolders"] = new JsonArray(new JsonObject { ["uri"] = new Uri(root).AbsoluteUri, ["name"] = "Demo" }),
+                ["capabilities"] = new JsonObject(),
+            });
+            var capabilities = init["result"]!["capabilities"]!.AsObject();
+            Assert.True(capabilities.ContainsKey("completionProvider"));
+            Assert.True(capabilities.ContainsKey("hoverProvider"));
+            Assert.Equal("Veyra Language Server", init["result"]!["serverInfo"]!["name"]!.GetValue<string>());
+            client.Notify("initialized", new JsonObject());
+            client.Notify("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = utilUri, ["languageId"] = "veyra", ["version"] = 1, ["text"] = utilText },
+            });
+            client.Notify("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri, ["languageId"] = "veyra", ["version"] = 1, ["text"] = mainText },
+            });
+            var openedMain = WaitForDiagnostics(client, "main.vey", 1);
+            Assert.Empty(openedMain["params"]!["diagnostics"]!.AsArray());
+            var openedUtil = WaitForDiagnostics(client, "util.vey", 1);
+            Assert.Empty(openedUtil["params"]!["diagnostics"]!.AsArray());
+
+            // Hover over a local variable, a function and an imported .NET type.
+            var localHover = client.Request("textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "player = Vector2", 1),
+            });
+            Assert.Contains("Kind: local variable", localHover["result"]!["contents"]!["value"]!.GetValue<string>());
+            var functionHover = client.Request("textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "add(a: int", 1),
+            });
+            Assert.Contains("fn add(a: int, b: int) -> int", functionHover["result"]!["contents"]!["value"]!.GetValue<string>());
+            var typeHover = client.Request("textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "Vector2(10, 20)", 1),
+            });
+            Assert.Contains("struct Vector2", typeHover["result"]!["contents"]!["value"]!.GetValue<string>());
+
+            // Completion after using, imported .NET namespace prefix and member-access dot.
+            var usingCompletion = client.Request("textDocument/completion", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "using System.Numerics", "using ".Length),
+            });
+            var usingLabels = CompletionItems(usingCompletion);
+            Assert.Contains("System.Numerics", usingLabels);
+            Assert.Contains("std.math", usingLabels);
+            var typeCompletion = client.Request("textDocument/completion", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "Vector2(10, 20)", "Vector".Length),
+            });
+            Assert.Contains("Vector2", CompletionItems(typeCompletion));
+            var memberCompletion = client.Request("textDocument/completion", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(mainText, "player.X", "player.".Length),
+            });
+            var memberLabels = CompletionItems(memberCompletion);
+            Assert.Contains("X", memberLabels);
+            Assert.Contains("Y", memberLabels);
+
+            // Diagnostics update after didChange, and didClose clears them.
+            var brokenText = "fn main() {\n    x: int = \"oops\"\n}\n";
+            client.Notify("textDocument/didChange", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri, ["version"] = 2 },
+                ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = brokenText }),
+            });
+            var broken = WaitForDiagnostics(client, "main.vey", 2);
+            Assert.NotEmpty(broken["params"]!["diagnostics"]!.AsArray());
+            client.Notify("textDocument/didChange", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri, ["version"] = 3 },
+                ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = mainText }),
+            });
+            var fixedDiagnostics = WaitForDiagnostics(client, "main.vey", 3);
+            Assert.Empty(fixedDiagnostics["params"]!["diagnostics"]!.AsArray());
+            client.Notify("textDocument/didClose", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+            });
+            var closed = WaitForDiagnostics(client, "main.vey", null);
+            Assert.Empty(closed["params"]!["diagnostics"]!.AsArray());
+            // The other open document still serves requests after the first one closes.
+            var utilHover = client.Request("textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = utilUri },
+                ["position"] = Position(utilText, "helper", 1),
+            });
+            Assert.Contains("fn helper(x: float) -> float", utilHover["result"]!["contents"]!["value"]!.GetValue<string>());
+
+            Assert.True(client.Request("shutdown", null).ContainsKey("result"));
+            client.Notify("exit", null);
+            Assert.Equal(0, client.WaitForExit());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void VeyraLspJsonRpcSurfacesInvalidManifestDiagnostics()
+    {
+        var root = NewTempProject("invalid toml = [\n");
+        try
+        {
+            var path = Path.Combine(root, "src", "main.vey");
+            var text = "fn main() {\n    x = 1\n    print(x)\n}\n";
+            File.WriteAllText(path, text);
+            var uri = new Uri(path).AbsoluteUri;
+            using var client = new RpcClient(LocateCliDll(), "lsp", "--stdio");
+            client.Request("initialize", new JsonObject
+            {
+                ["processId"] = null,
+                ["rootUri"] = new Uri(root).AbsoluteUri,
+                ["capabilities"] = new JsonObject(),
+            });
+            client.Notify("initialized", new JsonObject());
+            client.Notify("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = uri, ["languageId"] = "veyra", ["version"] = 1, ["text"] = text },
+            });
+            var diagnostics = client.WaitForNotification("textDocument/publishDiagnostics", "main.vey", 8000);
+            Assert.NotNull(diagnostics);
+            Assert.NotEmpty(diagnostics!["params"]!["diagnostics"]!.AsArray());
+            Assert.Contains("veyra", diagnostics["params"]!["diagnostics"]!.AsArray().Select(d => d!["source"]?.GetValue<string>()));
+            Assert.True(client.Request("shutdown", null).ContainsKey("result"));
+            client.Notify("exit", null);
+            Assert.Equal(0, client.WaitForExit());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void LspReportsUsingDiagnosticsAndCompletionsFromModules()
     {

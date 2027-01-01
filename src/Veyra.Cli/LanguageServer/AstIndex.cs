@@ -34,6 +34,7 @@ public static class AstIndex
         {
             case CompilationUnit unit:
                 foreach (var i in unit.Imports) Visit(i, nodes);
+                foreach (var u in unit.Usings) Visit(u, nodes);
                 foreach (var d in unit.Declarations) Visit(d, nodes);
                 foreach (var s in unit.TopLevelStatements) Visit(s, nodes);
                 break;

@@ -151,6 +151,7 @@ public sealed partial class SemanticAnalyzer
         _options = options;
         _model = new SemanticModel(unit, diagnostics);
         _metadata = new DotNetMetadataResolver(options.ReferencePaths, options.RuntimeAssemblyPath ?? DefaultRuntimePath());
+        _model.Metadata = _metadata;
     }
 
     private static string? DefaultRuntimePath()

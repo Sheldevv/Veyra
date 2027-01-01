@@ -288,6 +288,8 @@ public sealed class SemanticModel
     public Dictionary<FunctionSymbol, IReadOnlyList<VariableSymbol>> HoistedLocals { get; } = new();
     public Dictionary<LambdaExpression, List<VariableSymbol>> LambdaHoistedLocals { get; } = new();
     public Dictionary<Parameter, VariableSymbol> LambdaParameters { get; } = new();
+    /// <summary>The .NET metadata resolver used during analysis, exposed to tooling (LSP completion/hover).</summary>
+    public DotNetMetadataResolver? Metadata { get; set; }
 
     public SemanticModel(CompilationUnit ast, DiagnosticBag diagnostics)
     {

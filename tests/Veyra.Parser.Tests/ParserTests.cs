@@ -279,11 +279,12 @@ public class ParserTests
     }
 
     [Fact]
-    public void StrayClosingBraceReportsErrorAndTerminates()
+    public async Task StrayClosingBraceReportsErrorAndTerminates()
     {
         var task = Task.Run(() => Parse("import std\n\nfn main() {\n    print(\"ok\")\n}\n}"));
-        Assert.True(task.Wait(TimeSpan.FromSeconds(5)), "The parser did not terminate on a stray closing brace.");
-        var result = task.Result;
+        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(task, completed);
+        var result = await task;
         Assert.True(result.HasErrors);
         Assert.Contains(result.Diagnostics, d => d.Code == "VEY2015");
     }

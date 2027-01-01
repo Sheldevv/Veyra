@@ -76,11 +76,21 @@ public static class SdkBuild
             var name = Path.GetFileNameWithoutExtension(reference);
             references.AppendLine($"    <Reference Include=\"{SecurityElement.Escape(name)}\"><HintPath>{SecurityElement.Escape(reference)}</HintPath><Private>true</Private></Reference>");
         }
+        var singleFileBundle = options.SingleFile && !options.Aot;
         foreach (var asset in nativeAssets)
         {
             if (!File.Exists(asset)) continue;
             var fileName = Path.GetFileName(asset);
-            references.AppendLine($"    <None Include=\"{SecurityElement.Escape(asset)}\" Link=\"{SecurityElement.Escape(fileName)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
+            if (singleFileBundle)
+            {
+                // Content items are bundled by IncludeAllContentForSelfExtract, so the published
+                // single-file app never leaves loose native libraries next to the host.
+                references.AppendLine($"    <Content Include=\"{SecurityElement.Escape(asset)}\" Link=\"{SecurityElement.Escape(fileName)}\" CopyToPublishDirectory=\"PreserveNewest\" />");
+            }
+            else
+            {
+                references.AppendLine($"    <None Include=\"{SecurityElement.Escape(asset)}\" Link=\"{SecurityElement.Escape(fileName)}\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />");
+            }
         }
         foreach (var asset in result.Assets)
         {
@@ -119,6 +129,7 @@ public static class SdkBuild
         {
             properties.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
             properties.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
+            properties.AppendLine("    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>");
             // User applications do not need framework assemblies on disk: Roslyn is only
             // required by the compiler/LSP, which set IncludeAllContentForSelfExtract=true
             // in scripts/package-release.sh. Self-contained bundles can be compressed.

@@ -10,9 +10,11 @@ Download `veyra-language-1.1.0.vsix` from the Veyra GitHub release and install i
 code --install-extension veyra-language-1.1.0.vsix
 ```
 
-The release `.vsix` is self-contained. It bundles the Veyra language server for Windows x64,
-Windows ARM64, Linux x64, Linux ARM64, macOS Intel and Apple Silicon, so it does not need a
-local Veyra checkout or a separately installed .NET runtime for editor features.
+The release `.vsix` bundles one shared, framework-dependent Veyra language server
+(`server/veyra.dll`) that works on Windows, Linux and macOS across x64 and ARM64. It needs the
+.NET 10 runtime (or newer) installed on the machine; no local Veyra checkout or .NET SDK is
+needed. The extension detects the runtime automatically and shows an actionable message with
+a download link if it is missing or too old.
 
 For CLI commands such as **Veyra: Run Project**, install the `veyra` CLI and put it on `PATH`,
 or set `veyra.cli.path` to the CLI executable. The CLI release archive includes a
@@ -57,15 +59,17 @@ self-contained `veyra` / `veyra.exe`.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `veyra.server.path` | `""` | Path to a custom language server: a `Veyra.LanguageServer.dll` (run with `dotnet`) or a native executable. Leave empty to use the bundled server. |
-| `veyra.dotnet.path` | `""` | Path to the `dotnet` executable when using a DLL language server or CLI DLL. |
+| `veyra.server.path` | `""` | Path to a custom language server: a `veyra.dll` or `Veyra.LanguageServer.dll` (run with `dotnet`) or a native executable. Leave empty to use the bundled server. |
+| `veyra.dotnet.path` | `""` | Path to a .NET 10+ `dotnet` executable when using the bundled or a DLL language server, or a CLI DLL. |
 | `veyra.cli.path` | `""` | Path to the Veyra CLI executable or `veyra.dll`. Leave empty to use `veyra` from `PATH`. |
 | `veyra.trace.server` | `"off"` | LSP message tracing (`off`, `messages`, `verbose`). |
 
-The language server also comes from `veyra.server.path`, a bundled `server/<runtime>/veyra-lsp`
-inside the extension, a `server/` folder next to the extension, or a development checkout when
-one is open. If the server stops unexpectedly, the extension restarts it up to five times and
-reports details in the **Veyra** output channel.
+The language server also comes from `veyra.server.path`, the bundled `server/veyra.dll`
+inside the extension (launched as `dotnet server/veyra.dll lsp --stdio`), a `server/` folder
+next to the extension, legacy `server/<runtime>/veyra-lsp(.exe)` binaries, or a development
+checkout when one is open. The extension requires `Microsoft.NETCore.App` 10 or newer and
+does not fall back to an incompatible server. If the server stops unexpectedly, the extension
+restarts it up to five times and reports details in the **Veyra** output channel.
 
 ## Build and package from source
 
@@ -73,18 +77,25 @@ reports details in the **Veyra** output channel.
 cd editors/vscode
 npm ci
 npm run compile
-npm run package        # produces veyra-language-1.1.0.vsix without bundled servers
+npm run package        # produces veyra-language-1.1.0.vsix from the current workspace
 code --install-extension veyra-language-1.1.0.vsix
 ```
 
-To produce the release `.vsix` with bundled servers for all platforms, run
-`bash scripts/package-release.sh --version 1.1.0` from the repository root.
+To produce the release `.vsix` with the shared framework-dependent language server, run
+`bash scripts/package-release.sh --version 1.1.0` from the repository root. A local unpacked
+build can also find a development checkout automatically.
 
 ## Troubleshooting
 
 - **Language server not found or fails to start** — install the release `.vsix` (which includes
-  bundled servers), or set `veyra.server.path` to a built `Veyra.LanguageServer.dll` and set
-  `veyra.dotnet.path`. Check the **Veyra** output channel for the selected server path.
+  the shared framework-dependent server), or set `veyra.server.path` to a built
+  `veyra.dll`/`Veyra.LanguageServer.dll` and set `veyra.dotnet.path`. Check the **Veyra**
+  output channel for the selected server path.
+- **.NET 10 runtime missing or too old** — install the .NET 10 runtime (or newer) from
+  <https://dotnet.microsoft.com/download/dotnet/10.0>, or set `veyra.dotnet.path` to a .NET
+  10+ `dotnet` executable. Verify with `dotnet --list-runtimes`; the list must include
+  `Microsoft.NETCore.App 10.` or a newer major version. The extension reports the runtime it
+  found and does not use an incompatible server.
 - **CLI commands fail** — put `veyra` on `PATH` or set `veyra.cli.path`. The CLI is in the
   platform archive from the release page.
 - **No diagnostics for a project** — make sure the folder has a `veyra.toml` and that `.vey`

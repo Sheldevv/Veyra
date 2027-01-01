@@ -5,7 +5,7 @@ in `src/Veyra.Cli/LanguageServer` (namespace `Veyra.LanguageServer`), and is sha
 
 - `veyra lsp` from the CLI;
 - the `Veyra.LanguageServer` compatibility executable;
-- the VS Code extension's bundled `server/<rid>/veyra-lsp`;
+- the VS Code extension's shared framework-dependent `server/veyra.dll` (launched as `dotnet server/veyra.dll lsp --stdio`);
 - the Zed extension, which launches `veyra lsp` from `PATH`.
 
 ## Usage
@@ -59,9 +59,11 @@ when no root is supplied.
 
 ## Editor configuration
 
-VS Code uses the bundled server by default; set `veyra.server.path` to use a custom server or
-`veyra cli`. Zed uses the `veyra` binary on `PATH` and launches `veyra lsp` automatically (see
-[Zed integration](ZED.md)).
+VS Code uses the bundled `server/veyra.dll` by default with the installed .NET 10+ runtime; set
+`veyra.server.path` to use a custom server, or `veyra.dotnet.path` to select a specific .NET
+10+ `dotnet` executable. If the runtime is missing or incompatible the extension shows an
+actionable error and does not fall back to an incompatible server. Zed uses the `veyra`
+binary on `PATH` and launches `veyra lsp` automatically (see [Zed integration](ZED.md)).
 
 Neovim `lspconfig` example:
 

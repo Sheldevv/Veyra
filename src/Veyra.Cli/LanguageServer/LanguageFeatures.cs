@@ -185,7 +185,7 @@ public sealed partial class LanguageFeatures
 
     public List<object> DiagnosticsFor(string path)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         var result = new List<object>();
         if (actual is null) return result;
@@ -216,7 +216,7 @@ public sealed partial class LanguageFeatures
 
     public object Complete(string path, int offset)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         var text = actual is null ? "" : TextOf(snapshot, actual);
         if (offset < 0) offset = 0;
@@ -655,7 +655,7 @@ public sealed partial class LanguageFeatures
 
     public object? Hover(string path, int offset)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return null;
         var occurrences = Occurrences(snapshot);
@@ -827,7 +827,7 @@ public sealed partial class LanguageFeatures
 
     public object? Definition(string path, int offset)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return null;
         var location = FindDefinition(snapshot, actual, offset);
@@ -989,7 +989,7 @@ public sealed partial class LanguageFeatures
 
     public object References(string path, int offset, bool includeDeclaration)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return Array.Empty<object>();
         var key = KeyAt(snapshot, actual, offset);
@@ -1030,7 +1030,7 @@ public sealed partial class LanguageFeatures
 
     public object? PrepareRename(string path, int offset)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return null;
         var key = KeyAt(snapshot, actual, offset);
@@ -1044,7 +1044,7 @@ public sealed partial class LanguageFeatures
     {
         if (string.IsNullOrEmpty(newName) || !IdentifierRegex.IsMatch(newName) || Keywords.Contains(newName))
             return null;
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return null;
         var key = KeyAt(snapshot, actual, offset);
@@ -1082,7 +1082,7 @@ public sealed partial class LanguageFeatures
 
     public object? SignatureHelp(string path, int offset)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return null;
         var text = TextOf(snapshot, actual);
@@ -1253,7 +1253,7 @@ public sealed partial class LanguageFeatures
 
     public object DocumentSymbols(string path)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null || !snapshot.Parsed.TryGetValue(actual, out var parsed)) return Array.Empty<object>();
         var map = new LineMap(parsed.Source.Text);
@@ -1365,7 +1365,7 @@ public sealed partial class LanguageFeatures
 
     public object Format(string path)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return Array.Empty<LspTextEdit>();
         var text = TextOf(snapshot, actual);
@@ -1407,7 +1407,7 @@ public sealed partial class LanguageFeatures
 
     public object SemanticTokens(string path)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return new { data = Array.Empty<int>() };
         var text = TextOf(snapshot, actual);
@@ -1418,7 +1418,7 @@ public sealed partial class LanguageFeatures
 
     public object SemanticTokensRange(string path, LspPosition start, LspPosition end)
     {
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var actual = ActualPath(snapshot, path);
         if (actual is null) return new { data = Array.Empty<int>() };
         var text = TextOf(snapshot, actual);

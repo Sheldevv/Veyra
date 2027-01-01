@@ -58,8 +58,8 @@ modules throw catchable Veyra `Error` values. See the
 - Use `veyra lsp` to run the standalone server over stdio from any editor. Stdout is protocol
   only; stderr carries logs. See [Standalone LSP](LSP.md).
 - `Veyra.LanguageServer` remains as a compatibility executable sharing the same implementation.
-- The VS Code extension is version 1.1.0 and keeps its bundled servers; reinstall the new
-  `.vsix` to update.
+- The VS Code extension is version 1.1.0 and ships a shared framework-dependent language
+  server; it needs the .NET 10 runtime (or newer). Reinstall the new `.vsix` to update.
 - Zed support is new in 1.1 under `editors/zed`; see [Zed integration](ZED.md). It launches
   `veyra lsp` from the installed CLI.
 

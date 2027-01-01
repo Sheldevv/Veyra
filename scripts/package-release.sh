@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds every downloadable Veyra 1.x release artifact:
 #   - self-contained single-file CLI archives for all supported runtimes
-#   - a VS Code extension (.vsix) with bundled language servers for all runtimes
+#   - a VS Code extension (.vsix) with a shared framework-dependent language server
 #   - SHA-256 checksums
 # Requires: .NET SDK 10, Node.js/npm, zip, tar, sha256sum.
 set -euo pipefail
@@ -101,26 +101,29 @@ for rid in "${RIDS[@]}"; do
   fi
 done
 
-echo "==> Building bundled language servers for the VS Code extension"
+echo "==> Building framework-dependent language server for the VS Code extension"
+# The extension ships one platform-neutral framework-dependent copy of `veyra.dll` and
+# launches `dotnet veyra.dll lsp --stdio` with the user's installed .NET 10+ runtime. This
+# replaces six duplicated self-contained runtimes and works on Windows, Linux and macOS
+# across x64 and ARM64. The extension checks the runtime version and reports an actionable
+# error when it is missing or too old.
 SERVER_DIR="$ROOT/editors/vscode/server"
 rm -rf "$SERVER_DIR"
-for rid in "${RIDS[@]}"; do
-  stage="$TMP/lsp-$rid"
-  echo "    LSP $rid"
-  "$DOTNET" publish "$ROOT/src/Veyra.LanguageServer/Veyra.LanguageServer.csproj" \
-    -c Release -r "$rid" --self-contained true \
-    -p:PublishSingleFile=true \
-    -p:IncludeNativeLibrariesForSelfExtract=true \
-    -p:IncludeAllContentForSelfExtract=true \
-    -p:DebugType=none -p:DebugSymbols=false \
-    -o "$stage" --nologo -v quiet
-  mkdir -p "$SERVER_DIR/$rid"
-  cp "$RUNTIME_DLL" "$SERVER_DIR/$rid/Veyra.Runtime.dll"
-  if [[ "$rid" == win-* ]]; then
-    cp "$stage/Veyra.LanguageServer.exe" "$SERVER_DIR/$rid/veyra-lsp.exe"
-  else
-    cp "$stage/Veyra.LanguageServer" "$SERVER_DIR/$rid/veyra-lsp"
-    chmod +x "$SERVER_DIR/$rid/veyra-lsp"
+mkdir -p "$SERVER_DIR"
+LSP_STAGE="$TMP/lsp-framework-dependent"
+"$DOTNET" publish "$ROOT/src/Veyra.Cli/Veyra.Cli.csproj" \
+  -c Release --no-self-contained \
+  -p:UseAppHost=false \
+  -p:DebugType=none -p:DebugSymbols=false \
+  -o "$LSP_STAGE" --nologo -v quiet
+for file in "$LSP_STAGE"/*.dll "$LSP_STAGE"/*.json; do
+  [[ -f "$file" ]] || continue
+  cp "$file" "$SERVER_DIR/$(basename "$file")"
+done
+for required in veyra.dll veyra.deps.json veyra.runtimeconfig.json Veyra.Runtime.dll Microsoft.CodeAnalysis.dll Microsoft.CodeAnalysis.CSharp.dll; do
+  if [[ ! -f "$SERVER_DIR/$required" ]]; then
+    echo "error: framework-dependent language server is missing $required" >&2
+    exit 1
   fi
 done
 

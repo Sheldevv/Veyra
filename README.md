@@ -74,8 +74,10 @@ Install the release extension:
 code --install-extension veyra-language-1.1.0.vsix
 ```
 
-The `.vsix` includes bundled, self-contained language servers for all six supported platforms.
-See [VS Code integration](#vs-code-integration).
+The `.vsix` includes one shared, framework-dependent language server (`server/veyra.dll`)
+that works on all six supported platforms. It needs the .NET 10 runtime (or newer) installed;
+the extension detects it and reports an actionable error if it is missing. See
+[VS Code integration](#vs-code-integration).
 
 ### Build from source
 
@@ -640,16 +642,18 @@ associations and indentation), `.vscode/tasks.json` (build, run, check and forma
 
 The extension provides syntax highlighting, snippets, live diagnostics, completion, hover, go
 to definition, find references, rename, signature help, document symbols, formatting and
-semantic tokens. Release packages bundle a self-contained language server for all six
-supported platforms in `server/<rid>/veyra-lsp(.exe)`, so no development checkout or .NET
-runtime is required for editor features.
+semantic tokens. Release packages share one framework-dependent language server
+(`server/veyra.dll`, launched as `dotnet server/veyra.dll lsp --stdio`) across Windows, Linux
+and macOS on x64 and ARM64, so no development checkout is required. Editor features need the
+.NET 10 runtime (or newer); the extension detects it automatically, shows an actionable error
+when it is missing or too old, and never falls back to an incompatible server.
 
 Settings:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `veyra.server.path` | `""` | Custom `Veyra.LanguageServer.dll` or native server executable. |
-| `veyra.dotnet.path` | `""` | Path to `dotnet` for DLL servers or CLI DLLs. |
+| `veyra.server.path` | `""` | Custom `veyra.dll`, `Veyra.LanguageServer.dll`, or native server executable. |
+| `veyra.dotnet.path` | `""` | Path to a .NET 10+ `dotnet` for the bundled/DLL server or CLI DLLs. |
 | `veyra.cli.path` | `""` | Path to the `veyra` CLI executable or `veyra.dll`. |
 | `veyra.trace.server` | `"off"` | LSP tracing (`off`, `messages`, `verbose`). |
 
@@ -659,7 +663,7 @@ details. `veyra setup zed` writes Zed file types and tasks.
 ## Standalone language server
 
 `veyra lsp [--stdio]` starts the language server without an editor extension. It uses the same
-implementation as the VS Code bundled servers and the `Veyra.LanguageServer` compatibility
+implementation as the VS Code bundled server and the `Veyra.LanguageServer` compatibility
 executable. It communicates with LSP JSON-RPC over stdin/stdout, writes protocol messages only
 to stdout and logs to stderr, resolves `veyra.toml`, workspaces and package references, and
 handles `initialize`, `shutdown`, `exit`, cancellation and document synchronization.
@@ -752,9 +756,10 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
   8.1.0; use `Color.Violet` or `Color(230, 230, 250)`.
 - **Raylib window does not open in CI** — headless Linux environments need a display server
   and X11 libraries (`libX11`). The build succeeds; run the executable on a desktop.
-- **VS Code extension cannot find the language server** — install the release `.vsix` with
-  bundled servers, or set `veyra.server.path` and `veyra.dotnet.path`; check the **Veyra**
-  output channel.
+- **VS Code extension cannot find the language server or .NET 10 runtime** — install the
+  release `.vsix` and the .NET 10 runtime (or newer), or set `veyra.server.path` and
+  `veyra.dotnet.path`; check the **Veyra** output channel. The extension reports the detected
+  runtime and never falls back to an incompatible server.
 - **`veyra format --check` fails** — run `veyra format` to rewrite files, then recheck.
 
 ## Repository layout
@@ -845,9 +850,9 @@ contents and `SHA256SUMS.txt`.
   normally uses `Assets.exists`, `Assets.load` and `Assets.readText`.
 - The Raylib-cs sample compiles to a runnable executable with its native library, but its
   graphical loop is not run in this headless environment (no display or X11 libraries).
-- Release `.vsix` packaging and language-server stdio integration are tested directly; the
-  VS Code extension was not activated inside a running VS Code desktop window in this
-  environment.
+- Release `.vsix` packaging, the extracted framework-dependent server, and runtime detection
+  are tested directly; the VS Code extension was not activated inside a running VS Code
+  desktop window in this environment.
 - Zed: the extension manifest, configuration, Tree-sitter grammar (generated and compiled
   natively with `tree-sitter`) and queries were validated; the Rust/WASM extension was not
   compiled and the extension was not installed or run inside Zed because Rust and Zed are not

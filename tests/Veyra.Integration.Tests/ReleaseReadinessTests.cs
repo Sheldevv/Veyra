@@ -703,14 +703,21 @@ public class ReleaseReadinessTests
         var extension = File.ReadAllText(Path.Combine(root, "editors", "vscode", "src", "extension.ts"));
         Assert.Contains("server", extension);
         Assert.Contains("veyra-lsp", extension);
+        Assert.Contains("veyra.dll", extension);
+        Assert.Contains("--list-runtimes", extension);
+        Assert.Contains("REQUIRED_DOTNET_MAJOR", extension);
+        Assert.Contains("veyra.dotnet.path", extension);
+        Assert.Contains("fileEvents", extension);
         var ignore = File.ReadAllText(Path.Combine(root, "editors", "vscode", ".vscodeignore"));
         var ignoreLines = ignore.Replace("\r\n", "\n").Split('\n').Select(line => line.Trim()).ToArray();
         Assert.DoesNotContain("out/**", ignoreLines);
         Assert.DoesNotContain("out/**/*", ignoreLines);
         Assert.DoesNotContain("server/**", ignoreLines);
+        Assert.DoesNotContain("server/**/*.json", ignoreLines);
         var extensionReadme = File.ReadAllText(Path.Combine(root, "editors", "vscode", "README.md"));
         Assert.Contains("code --install-extension", extensionReadme);
         Assert.Contains(cliVersion, extensionReadme);
+        Assert.Contains(".NET 10", extensionReadme);
         Assert.True(File.Exists(Path.Combine(root, "editors", "vscode", "LICENSE")));
 
         var scriptPath = Path.Combine(root, "scripts", "package-release.sh");
@@ -720,6 +727,11 @@ public class ReleaseReadinessTests
         Assert.Contains("SHA256SUMS.txt", script);
         Assert.Contains("vsce package", script);
         Assert.Contains("--self-contained true", script);
+        Assert.Contains("--no-self-contained", script);
+        Assert.Contains("-p:UseAppHost=false", script);
+        Assert.Contains("veyra.deps.json", script);
+        Assert.Contains("veyra.runtimeconfig.json", script);
+        Assert.Contains("LSP_STAGE", script);
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "release.yml"));
         Assert.Contains("tags:", workflow);
         Assert.Contains("v*", workflow);

@@ -53,12 +53,12 @@
         "veyra.server.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the Veyra language server: a Veyra.LanguageServer.dll (run with dotnet) or a native executable. Leave empty to detect it automatically."
+          "description": "Path to a custom Veyra language server (veyra.dll, Veyra.LanguageServer.dll, or a native executable). Leave empty to use the bundled framework-dependent server with the installed .NET 10+ runtime."
         },
         "veyra.dotnet.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the dotnet executable. Leave empty to detect it from DOTNET_ROOT or PATH."
+          "description": "Path to a .NET 10+ dotnet executable. Leave empty to detect it from DOTNET_ROOT, standard install locations, or PATH."
         },
         "veyra.cli.path": {
           "type": "string",

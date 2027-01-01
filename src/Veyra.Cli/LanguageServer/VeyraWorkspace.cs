@@ -84,8 +84,7 @@ public sealed class VeyraWorkspace
     private readonly object _gate = new();
     private readonly Dictionary<string, OpenDocument> _open = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ParsedFile> _parseCache = new(StringComparer.Ordinal);
-    private AnalysisSnapshot? _lastSnapshot;
-    private string _lastKey = "";
+    private readonly Dictionary<string, AnalysisSnapshot> _snapshots = new(StringComparer.Ordinal);
     private readonly TextWriter _log;
     private string? _activePath;
     private string? _workspaceRoot;
@@ -164,7 +163,7 @@ public sealed class VeyraWorkspace
     {
         lock (_gate)
         {
-            _lastKey = "";
+            _snapshots.Clear();
         }
     }
 
@@ -229,11 +228,14 @@ public sealed class VeyraWorkspace
         return null;
     }
 
-    public AnalysisSnapshot GetSnapshot()
+    public AnalysisSnapshot GetSnapshot(string? hintPath = null)
     {
         lock (_gate)
         {
-            var projectDirectory = FindProjectRoot(null) ?? FindProjectRoot(_open.Keys.FirstOrDefault());
+            var projectDirectory = FindProjectRoot(hintPath)
+                ?? FindProjectRoot(_activePath)
+                ?? FindProjectRoot(_workspaceRoot)
+                ?? FindProjectRoot(_open.Keys.FirstOrDefault());
             VeyraManifest? manifest = null;
             var manifestBag = new DiagnosticBag();
             var dependencyReferences = new List<string>();
@@ -273,7 +275,19 @@ public sealed class VeyraWorkspace
                         fileSet.Add(Path.GetFullPath(file));
                 }
             }
-            foreach (var path in _open.Keys) fileSet.Add(Path.GetFullPath(path));
+            foreach (var path in _open.Keys)
+            {
+                var fullPath = Path.GetFullPath(path);
+                var openProject = FindProjectDirectory(Path.GetDirectoryName(fullPath) ?? fullPath);
+                if (projectDirectory is null)
+                {
+                    if (openProject is null) fileSet.Add(fullPath);
+                }
+                else if (openProject is not null && AnalysisSnapshot.PathsEqual(openProject, projectDirectory))
+                {
+                    fileSet.Add(fullPath);
+                }
+            }
 
             var files = fileSet.ToList();
             if (projectDirectory is not null && manifest?.Entry is { Length: > 0 } entry)
@@ -329,7 +343,7 @@ public sealed class VeyraWorkspace
                 keyBuilder.Append(file).Append(':').Append(Hash(texts[file])).Append('|');
             }
             var key = keyBuilder.ToString();
-            if (_lastSnapshot is not null && _lastKey == key) return _lastSnapshot;
+            if (_snapshots.TryGetValue(key, out var cachedSnapshot)) return cachedSnapshot;
 
             var parsed = new Dictionary<string, ParsedFile>(StringComparer.Ordinal);
             foreach (var file in files)
@@ -417,8 +431,8 @@ public sealed class VeyraWorkspace
                 UsesStd = usesStd,
                 ConfigurationDiagnostics = manifestBag.Items.ToList(),
             };
-            _lastSnapshot = snapshot;
-            _lastKey = key;
+            if (_snapshots.Count > 16) _snapshots.Clear();
+            _snapshots[key] = snapshot;
             return snapshot;
         }
     }

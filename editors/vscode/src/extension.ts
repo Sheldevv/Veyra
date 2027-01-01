@@ -5,11 +5,15 @@ import * as cp from 'child_process';
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
+let activeContext: vscode.ExtensionContext | undefined;
 let outputChannel: vscode.OutputChannel;
 let terminal: vscode.Terminal | undefined;
 let restartTimer: NodeJS.Timeout | undefined;
 let stopping = false;
 let restarts = 0;
+
+const REQUIRED_DOTNET_MAJOR = 10;
+const DOTNET_DOWNLOAD_URL = 'https://dotnet.microsoft.com/download/dotnet/10.0';
 
 interface ResolvedCommand {
     command: string;
@@ -17,7 +21,19 @@ interface ResolvedCommand {
     description: string;
 }
 
+export interface DotnetRuntime {
+    host?: string;
+    version?: string;
+    error?: string;
+}
+
+export interface ServerResolution {
+    command?: ResolvedCommand;
+    error?: string;
+}
+
 export function activate(context: vscode.ExtensionContext): void {
+    activeContext = context;
     outputChannel = vscode.window.createOutputChannel('Veyra');
     context.subscriptions.push(outputChannel);
 
@@ -66,7 +82,7 @@ function findOnPath(name: string): string | undefined {
     const isWindows = process.platform === 'win32';
     const locator = isWindows ? 'where' : 'which';
     try {
-        const result = cp.spawnSync(locator, [name], { encoding: 'utf8' });
+        const result = cp.spawnSync(locator, [name], { encoding: 'utf8', timeout: 5000 });
         if (result.status === 0 && result.stdout) {
             const first = result.stdout.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0);
             if (first && fs.existsSync(first)) return first;
@@ -83,19 +99,89 @@ function findOnPath(name: string): string | undefined {
     return undefined;
 }
 
-function resolveDotnet(): string {
-    const configured = (getConfig().get<string>('dotnet.path') || '').trim();
-    if (configured && fs.existsSync(configured)) return configured;
+function findDotnetHost(): string | undefined {
     const exe = process.platform === 'win32' ? 'dotnet.exe' : 'dotnet';
-    const roots = [process.env.DOTNET_ROOT, process.env.DOTNET_ROOT_X64, path.join(process.env.HOME || process.env.USERPROFILE || '', '.dotnet')];
+    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const roots = [
+        process.env.DOTNET_ROOT,
+        process.env.DOTNET_ROOT_X64,
+        process.env.DOTNET_ROOT_ARM64,
+        process.env.DOTNET_ROOT_X86,
+        home ? path.join(home, '.dotnet') : '',
+        process.platform === 'win32' && process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'dotnet') : '',
+        process.platform === 'win32' && process.env['ProgramFiles(x86)'] ? path.join(process.env['ProgramFiles(x86)']!, 'dotnet') : '',
+        process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'dotnet') : '',
+        process.platform === 'darwin' ? '/usr/local/share/dotnet' : '',
+        process.platform === 'darwin' ? '/opt/homebrew/share/dotnet' : '',
+        process.platform === 'linux' ? '/usr/share/dotnet' : '',
+        process.platform === 'linux' ? '/usr/lib/dotnet' : '',
+    ];
     for (const root of roots) {
         if (!root) continue;
         const candidate = path.join(root, exe);
         if (fs.existsSync(candidate)) return candidate;
     }
-    const onPath = findOnPath('dotnet');
-    if (onPath) return onPath;
-    return 'dotnet';
+    return findOnPath('dotnet');
+}
+
+function compareVersions(a: string, b: string): number {
+    const parse = (value: string) => value.split(/[.+-]/).slice(0, 3).map((part) => parseInt(part, 10) || 0);
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+}
+
+function inspectDotnet(host: string): DotnetRuntime {
+    let result: cp.SpawnSyncReturns<string>;
+    try {
+        result = cp.spawnSync(host, ['--list-runtimes'], { encoding: 'utf8', timeout: 10000 });
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return { error: `Could not run the .NET host "${host}": ${detail}. Install the .NET 10 runtime from ${DOTNET_DOWNLOAD_URL}, or set "veyra.dotnet.path" to a .NET 10+ dotnet executable.` };
+    }
+    if (result.error) {
+        return { error: `Could not run the .NET host "${host}": ${result.error.message}. Install the .NET 10 runtime from ${DOTNET_DOWNLOAD_URL}, or set "veyra.dotnet.path" to a .NET 10+ dotnet executable.` };
+    }
+    if (result.status !== 0) {
+        const detail = (result.stderr || result.stdout || '').trim();
+        return { error: `The .NET host "${host}" failed to list runtimes${detail ? ': ' + detail : ''}. Install the .NET 10 runtime from ${DOTNET_DOWNLOAD_URL}, or set "veyra.dotnet.path" to a .NET 10+ dotnet executable.` };
+    }
+    const versions: string[] = [];
+    for (const line of (result.stdout || '').split(/\r?\n/)) {
+        const match = /^Microsoft\.NETCore\.App\s+([^\s]+)/.exec(line.trim());
+        if (match) versions.push(match[1]);
+    }
+    const compatible = versions
+        .filter((version) => parseInt(version.split('.')[0], 10) >= REQUIRED_DOTNET_MAJOR)
+        .sort(compareVersions);
+    if (compatible.length === 0) {
+        const found = versions.length > 0 ? `Found Microsoft.NETCore.App: ${versions.join(', ')}.` : 'No Microsoft.NETCore.App runtime was reported.';
+        return { error: `The Veyra language server needs the .NET ${REQUIRED_DOTNET_MAJOR} runtime or newer. ${found} Install the .NET ${REQUIRED_DOTNET_MAJOR} runtime from ${DOTNET_DOWNLOAD_URL} and reload VS Code, or set "veyra.dotnet.path" to a .NET ${REQUIRED_DOTNET_MAJOR}+ dotnet executable.` };
+    }
+    return { host, version: compatible[compatible.length - 1] };
+}
+
+export function resolveDotnetRuntime(): DotnetRuntime {
+    const configured = (getConfig().get<string>('dotnet.path') || '').trim();
+    if (configured) {
+        if (!fs.existsSync(configured)) {
+            return { error: `Configured "veyra.dotnet.path" does not exist: ${configured}. Set it to a .NET ${REQUIRED_DOTNET_MAJOR}+ "dotnet" executable, or clear it to detect the installed runtime automatically.` };
+        }
+        return inspectDotnet(configured);
+    }
+    const host = findDotnetHost();
+    if (!host) {
+        return { error: `The .NET ${REQUIRED_DOTNET_MAJOR} runtime was not found. The Veyra language server needs .NET ${REQUIRED_DOTNET_MAJOR} or newer (Microsoft.NETCore.App). Install the .NET ${REQUIRED_DOTNET_MAJOR} runtime from ${DOTNET_DOWNLOAD_URL} and reload VS Code, or set "veyra.dotnet.path" to a .NET ${REQUIRED_DOTNET_MAJOR}+ dotnet executable.` };
+    }
+    return inspectDotnet(host);
+}
+
+function resolveDotnet(): string {
+    const runtime = resolveDotnetRuntime();
+    return runtime.host || (process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
 }
 
 function currentRuntimeIdentifier(): string | undefined {
@@ -107,16 +193,30 @@ function currentRuntimeIdentifier(): string | undefined {
     return undefined;
 }
 
-function candidateServerDlls(context: vscode.ExtensionContext): string[] {
+function platformSupportError(): string | undefined {
+    if (!currentRuntimeIdentifier()) {
+        return `The Veyra extension supports Windows, Linux and macOS on x64 and ARM64. This platform (${process.platform}/${process.arch}) is not supported.`;
+    }
+    return undefined;
+}
+
+function candidateServerPaths(context: vscode.ExtensionContext): string[] {
     const results: string[] = [];
-    const configurations = ['Debug', 'Release'];
-    // Bundled self-contained language server in release VSIX packages.
+    // Framework-dependent server shared across Windows, Linux and macOS (x64 and ARM64).
+    // The extension launches this with the installed .NET 10+ runtime.
+    results.push(path.join(context.extensionPath, 'server', 'veyra.dll'));
+    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer.dll'));
+    // Legacy/self-hosted layouts remain supported when someone supplies them.
     const rid = currentRuntimeIdentifier();
     const serverExe = process.platform === 'win32' ? 'veyra-lsp.exe' : 'veyra-lsp';
     if (rid) results.push(path.join(context.extensionPath, 'server', rid, serverExe));
-    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer.dll'));
-    results.push(path.join(context.extensionPath, 'server', 'Veyra.LanguageServer'));
     results.push(path.join(context.extensionPath, 'server', serverExe));
+    return results;
+}
+
+function candidateRepoServerDlls(context: vscode.ExtensionContext): string[] {
+    const results: string[] = [];
+    const configurations = ['Release', 'Debug'];
     const addRepoCandidates = (start: string | undefined) => {
         if (!start) return;
         let dir = path.resolve(start);
@@ -124,6 +224,7 @@ function candidateServerDlls(context: vscode.ExtensionContext): string[] {
             if (fs.existsSync(path.join(dir, 'Veyra.sln'))) {
                 for (const configuration of configurations) {
                     results.push(path.join(dir, 'src', 'Veyra.LanguageServer', 'bin', configuration, 'net10.0', 'Veyra.LanguageServer.dll'));
+                    results.push(path.join(dir, 'src', 'Veyra.Cli', 'bin', configuration, 'net10.0', 'veyra.dll'));
                 }
                 break;
             }
@@ -138,27 +239,47 @@ function candidateServerDlls(context: vscode.ExtensionContext): string[] {
     return results;
 }
 
-function resolveServer(context: vscode.ExtensionContext): ResolvedCommand | undefined {
+function commandForServerPath(serverPath: string, runtime: DotnetRuntime): ResolvedCommand | undefined {
+    if (!serverPath.toLowerCase().endsWith('.dll')) {
+        return { command: serverPath, args: ['--stdio'], description: serverPath };
+    }
+    if (!runtime.host) return undefined;
+    const isCliDll = path.basename(serverPath).toLowerCase() === 'veyra.dll';
+    const args = isCliDll ? [serverPath, 'lsp', '--stdio'] : [serverPath, '--stdio'];
+    const description = `${runtime.host} ${args.join(' ')}`;
+    return { command: runtime.host, args, description };
+}
+
+export function resolveServer(context: vscode.ExtensionContext): ServerResolution {
+    const platformError = platformSupportError();
+    if (platformError) return { error: platformError };
+
     const configured = (getConfig().get<string>('server.path') || process.env.VEYRA_SERVER_PATH || '').trim();
-    const dotnet = resolveDotnet();
     if (configured) {
         if (!fs.existsSync(configured)) {
-            outputChannel.appendLine(`[server] configured path does not exist: ${configured}`);
-            return undefined;
+            return { error: `Configured language server path does not exist: ${configured}. Set "veyra.server.path" to a valid Veyra language server DLL/executable, or clear it to use the bundled server.` };
         }
         if (configured.toLowerCase().endsWith('.dll')) {
-            return { command: dotnet, args: [configured, '--stdio'], description: `dotnet ${configured}` };
+            const runtime = resolveDotnetRuntime();
+            if (!runtime.host) return { error: runtime.error };
+            const command = commandForServerPath(configured, runtime);
+            return command ? { command } : { error: runtime.error ?? `Could not launch language server: ${configured}` };
         }
-        return { command: configured, args: ['--stdio'], description: configured };
+        return { command: { command: configured, args: ['--stdio'], description: configured } };
     }
-    for (const candidate of candidateServerDlls(context)) {
+
+    for (const candidate of [...candidateServerPaths(context), ...candidateRepoServerDlls(context)]) {
         if (!fs.existsSync(candidate)) continue;
         if (candidate.toLowerCase().endsWith('.dll')) {
-            return { command: dotnet, args: [candidate, '--stdio'], description: `dotnet ${candidate}` };
+            const runtime = resolveDotnetRuntime();
+            if (!runtime.host) return { error: runtime.error };
+            const command = commandForServerPath(candidate, runtime);
+            return command ? { command } : { error: runtime.error ?? `Could not launch language server: ${candidate}` };
         }
-        return { command: candidate, args: ['--stdio'], description: candidate };
+        return { command: { command: candidate, args: ['--stdio'], description: candidate } };
     }
-    return undefined;
+
+    return { error: 'Veyra language server not found. Reinstall the Veyra VS Code extension, or build it with "dotnet build src/Veyra.LanguageServer/Veyra.LanguageServer.csproj", or set "veyra.server.path".' };
 }
 
 function resolveCli(context: vscode.ExtensionContext): ResolvedCommand {
@@ -183,7 +304,7 @@ function resolveCli(context: vscode.ExtensionContext): ResolvedCommand {
         }
     }
     // Sibling of the language server (installed layouts place the CLI next to the server).
-    const server = resolveServer(context);
+    const server = resolveServer(context).command;
     if (server) {
         const serverPath = server.args[0] || server.command;
         const dir = path.dirname(serverPath);
@@ -199,14 +320,28 @@ function resolveCli(context: vscode.ExtensionContext): ResolvedCommand {
     return { command: 'veyra', args: [], description: 'veyra (PATH)' };
 }
 
-async function startLanguageServer(context: vscode.ExtensionContext): Promise<void> {
-    const server = resolveServer(context);
-    if (!server) {
-        const message = 'Veyra language server not found. Build it with "dotnet build src/Veyra.LanguageServer/Veyra.LanguageServer.csproj" or set "veyra.server.path".';
-        outputChannel.appendLine('[server] ' + message);
-        void vscode.window.showErrorMessage(message);
-        return;
+async function showServerError(message: string): Promise<void> {
+    outputChannel.appendLine('[server] ' + message);
+    let choice: string | undefined;
+    try {
+        choice = await Promise.resolve(vscode.window.showErrorMessage(message, 'Open .NET Download', 'Open Settings'));
+    } catch {
+        // UI errors must not break activation.
     }
+    if (choice === 'Open .NET Download' && vscode.env?.openExternal) {
+        void vscode.env.openExternal(vscode.Uri.parse(DOTNET_DOWNLOAD_URL));
+    } else if (choice === 'Open Settings' && vscode.commands?.executeCommand) {
+        void vscode.commands.executeCommand('workbench.action.openSettings', 'veyra.dotnet.path');
+    }
+}
+
+async function startLanguageServer(context: vscode.ExtensionContext): Promise<boolean> {
+    const resolution = resolveServer(context);
+    if (!resolution.command) {
+        await showServerError(resolution.error ?? 'Veyra language server not found.');
+        return false;
+    }
+    const server = resolution.command;
     outputChannel.appendLine(`[server] starting: ${server.description}`);
     const serverOptions: ServerOptions = {
         command: server.command,
@@ -221,7 +356,11 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
         outputChannel,
         traceOutputChannel: outputChannel,
         synchronize: {
-            fileEvents: vscode.workspace.createFileSystemWatcher('**/*.vey'),
+            fileEvents: [
+                vscode.workspace.createFileSystemWatcher('**/*.vey'),
+                vscode.workspace.createFileSystemWatcher('**/veyra.toml'),
+                vscode.workspace.createFileSystemWatcher('**/veyra.lock.json'),
+            ],
         },
     };
     const newClient = new LanguageClient('veyra', 'Veyra Language Server', serverOptions, clientOptions);
@@ -237,11 +376,12 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
         await newClient.start();
         restarts = 0;
         outputChannel.appendLine('[server] running');
+        return true;
     } catch (error) {
+        if (client === newClient) client = undefined;
         const detail = error instanceof Error ? error.message : String(error);
-        outputChannel.appendLine(`[server] failed to start: ${detail}`);
-        const message = `Veyra language server failed to start (${detail}). Check that the .NET SDK is installed or set "veyra.dotnet.path"/"veyra.server.path".`;
-        void vscode.window.showErrorMessage(message);
+        await showServerError(`Veyra language server failed to start (${detail}). Check that the .NET ${REQUIRED_DOTNET_MAJOR} runtime is installed and that "veyra.dotnet.path" points to a compatible dotnet executable.`);
+        return false;
     }
 }
 
@@ -250,7 +390,7 @@ function scheduleRestart(context: vscode.ExtensionContext): void {
     restarts++;
     if (restarts > 5) {
         outputChannel.appendLine('[server] too many crashes; not restarting automatically.');
-        void vscode.window.showErrorMessage('The Veyra language server stopped repeatedly. Use "Veyra: Restart Language Server" after checking the output channel.');
+        void showServerError('The Veyra language server stopped repeatedly. Use "Veyra: Restart Language Server" after checking the Veyra output channel.');
         return;
     }
     const delay = Math.min(1000 * restarts, 5000);
@@ -262,7 +402,7 @@ function scheduleRestart(context: vscode.ExtensionContext): void {
 }
 
 async function restartLanguageServer(showMessage: boolean, context?: vscode.ExtensionContext): Promise<void> {
-    const extContext = context ?? { extensionPath: extensionPathFromClient() } as vscode.ExtensionContext;
+    const extContext = context ?? activeContext ?? ({ extensionPath: extensionPathFromClient() } as vscode.ExtensionContext);
     stopping = true;
     if (restartTimer) {
         clearTimeout(restartTimer);
@@ -278,8 +418,8 @@ async function restartLanguageServer(showMessage: boolean, context?: vscode.Exte
         }
     }
     stopping = false;
-    await startLanguageServer(extContext);
-    if (showMessage) void vscode.window.showInformationMessage('Veyra language server restarted.');
+    const started = await startLanguageServer(extContext);
+    if (showMessage && started) void vscode.window.showInformationMessage('Veyra language server restarted.');
 }
 
 function extensionPathFromClient(): string {
@@ -298,7 +438,7 @@ function cliCommandLine(cli: ResolvedCommand, args: string[]): string {
 }
 
 function runCliInTerminal(args: string[], title: string): void {
-    const context = { extensionPath: extensionPathFromClient() } as vscode.ExtensionContext;
+    const context = activeContext ?? ({ extensionPath: extensionPathFromClient() } as vscode.ExtensionContext);
     const cli = resolveCli(context);
     const cwd = workspaceRoot() || (vscode.window.activeTextEditor ? path.dirname(vscode.window.activeTextEditor.document.uri.fsPath) : undefined);
     if (terminal) terminal.dispose();
@@ -322,7 +462,7 @@ async function formatActiveDocument(): Promise<void> {
             // fall through to the CLI formatter
         }
     }
-    const context = { extensionPath: extensionPathFromClient() } as vscode.ExtensionContext;
+    const context = activeContext ?? ({ extensionPath: extensionPathFromClient() } as vscode.ExtensionContext);
     const cli = resolveCli(context);
     const file = editor.document.uri.fsPath;
     const cwd = workspaceRoot() || path.dirname(file);
@@ -351,7 +491,7 @@ async function showGeneratedCSharp(): Promise<void> {
         void vscode.window.showWarningMessage('Open a Veyra project or file first.');
         return;
     }
-    const context = { extensionPath: extensionPathFromClient() } as vscode.ExtensionContext;
+    const context = activeContext ?? ({ extensionPath: extensionPathFromClient() } as vscode.ExtensionContext);
     const cli = resolveCli(context);
     const outDir = path.join(cwd, '.veyra', 'generated');
     const args = ['transpile'];

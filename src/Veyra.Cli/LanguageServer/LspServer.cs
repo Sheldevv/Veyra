@@ -383,7 +383,7 @@ public sealed class LspServer
     {
         var path = DocumentPath(@params);
         if (path is null) return null;
-        var snapshot = _workspace.GetSnapshot();
+        var snapshot = _workspace.GetSnapshot(path);
         var text = TextFor(snapshot, path);
         var map = new LineMap(text);
         var position = @params?["position"] is JsonObject pos ? ParsePosition(pos) : new LspPosition(0, 0);

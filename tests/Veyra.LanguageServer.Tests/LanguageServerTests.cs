@@ -1094,6 +1094,48 @@ public class LanguageServerTests
     }
 
     [Fact]
+    public void WorkspaceResolvesProjectsPerDocumentInMultiProjectLayouts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "veyra-lsp-multiroot-" + Guid.NewGuid().ToString("N"));
+        var projectA = Path.Combine(root, "alpha");
+        var projectB = Path.Combine(root, "beta");
+        Directory.CreateDirectory(Path.Combine(projectA, "src"));
+        Directory.CreateDirectory(Path.Combine(projectB, "src"));
+        var manifest =
+            "[project]\nname = \"{0}\"\nversion = \"0.1.0\"\nentry = \"src/main.vey\"\n\n" +
+            "[language]\nprofile = \"Default\"\n\n" +
+            "[build]\ntarget = \"executable\"\nconfiguration = \"Debug\"\nsources = [\"src\"]\n\n" +
+            "[dotnet]\ntarget_framework = \"net10.0\"\n";
+        var pathA = Path.Combine(projectA, "src", "main.vey");
+        var pathB = Path.Combine(projectB, "src", "main.vey");
+        var textA = "fn shared() -> int { return 1 }\nfn main() { print(shared()) }\n";
+        var textB = "fn shared() -> string { return \"b\" }\nfn main() { print(shared()) }\n";
+        File.WriteAllText(Path.Combine(projectA, "veyra.toml"), string.Format(manifest, "alpha"));
+        File.WriteAllText(Path.Combine(projectB, "veyra.toml"), string.Format(manifest, "beta"));
+        File.WriteAllText(pathA, textA);
+        File.WriteAllText(pathB, textB);
+        try
+        {
+            var workspace = new VeyraWorkspace();
+            workspace.SetWorkspaceRoot(root);
+            workspace.Open(new Uri(pathA).AbsoluteUri, pathA, textA, 1);
+            workspace.Open(new Uri(pathB).AbsoluteUri, pathB, textB, 1);
+            var features = new LanguageFeatures(workspace);
+            foreach (var path in new[] { pathA, pathB })
+            {
+                var diagnostics = features.DiagnosticsFor(path);
+                Assert.DoesNotContain(diagnostics, d =>
+                    JsonSerializer.SerializeToNode(d, JsonRpcConnection.JsonOptions)!["severity"]!.GetValue<int>() == 1);
+            }
+            var labelsA = Labels(features.Complete(pathA, OffsetOf(textA, "print(shared", "print(".Length)));
+            Assert.Contains("shared", labelsA);
+            var labelsB = Labels(features.Complete(pathB, OffsetOf(textB, "print(shared", "print(".Length)));
+            Assert.Contains("shared", labelsB);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void MissingAndInvalidProjectConfigurationAreHandledWithoutCrashing()
     {
         var missingRoot = Path.Combine(Path.GetTempPath(), "veyra-lsp-missing-" + Guid.NewGuid().ToString("N"));

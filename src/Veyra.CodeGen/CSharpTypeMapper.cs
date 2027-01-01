@@ -20,6 +20,9 @@ public static class CSharpTypeMapper
             case TypeKind.ULong: return "ulong";
             case TypeKind.Float: return "float";
             case TypeKind.Double: return "double";
+            case TypeKind.Decimal: return "decimal";
+            case TypeKind.Number: return "global::Veyra.Runtime.VeyraNumber";
+            case TypeKind.Range: return "global::Veyra.Runtime.VeyraRange";
             case TypeKind.Bool: return "bool";
             case TypeKind.Char: return "char";
             case TypeKind.String: return "string";

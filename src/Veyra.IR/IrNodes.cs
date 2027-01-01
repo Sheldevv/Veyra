@@ -54,6 +54,7 @@ public sealed class IrParameter
 {
     public string Name { get; set; } = "";
     public VeyraType Type { get; set; } = PrimitiveType.Void;
+    public bool IsVariadic { get; set; }
 }
 
 public sealed class IrGlobal
@@ -330,6 +331,12 @@ public sealed class IrCall : IrExpression
     public CollectionMethodKind CollectionMethod { get; set; }
     public TypeSymbol? ConstructedType { get; set; }
     public bool IsSuper { get; set; }
+    public VeyraType? InputType { get; set; }
+    public bool RangeInclusive { get; set; }
+    public bool IsVariadic { get; set; }
+    public int VariadicArgumentStart { get; set; }
+    public VeyraType? VariadicElementType { get; set; }
+    public bool VariadicPassesList { get; set; }
     public List<IrExpression> Arguments { get; } = new();
 }
 

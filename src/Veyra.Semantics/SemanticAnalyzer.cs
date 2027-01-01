@@ -1074,8 +1074,10 @@ public sealed partial class SemanticAnalyzer
         if (!isMethod && owner is null && _currentNamespace.Length == 0) fn.Namespace = null;
         if (isMethod && owner?.Namespace is { Length: > 0 } ownerNamespace) fn.CSharpName = MangleFunctionName(ownerNamespace, fn.Name);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var p in decl.Parameters)
+        var variadicSeen = false;
+        for (var parameterIndex = 0; parameterIndex < decl.Parameters.Count; parameterIndex++)
         {
+            var p = decl.Parameters[parameterIndex];
             if (!seen.Add(p.Name))
                 Error("VEY3003", $"Parameter '{p.Name}' is declared more than once in '{decl.Name}'.", p.NameSpan);
             VeyraType type;
@@ -1088,9 +1090,39 @@ public sealed partial class SemanticAnalyzer
             {
                 type = ResolveType(p.Type);
             }
+            if (p.IsVariadic)
+            {
+                if (variadicSeen)
+                    Error("VEY3130", $"Function '{decl.Name}' has more than one variadic parameter. Only one variadic parameter is allowed.", p.Span);
+                if (parameterIndex != decl.Parameters.Count - 1)
+                    Error("VEY3131", $"Variadic parameter '{p.Name}' must be the last parameter of '{decl.Name}'.", p.Span);
+                variadicSeen = true;
+                if (type != ErrorType.Instance)
+                {
+                    if (p.VariadicUsesParams)
+                    {
+                        if (type is ListType paramsList)
+                            type = paramsList;
+                        else
+                        {
+                            Error("VEY3132", $"'params' parameter '{p.Name}' must use an array type such as 'int[]'.", p.Type!.Span);
+                            type = ErrorType.Instance;
+                        }
+                    }
+                    else if (type == PrimitiveType.Void)
+                    {
+                        Error("VEY3035", $"Parameter '{p.Name}' of '{decl.Name}' cannot have type 'void'.", p.NameSpan);
+                        type = ErrorType.Instance;
+                    }
+                    else
+                    {
+                        type = new ListType(type);
+                    }
+                }
+            }
             if (type == PrimitiveType.Void)
                 Error("VEY3035", $"Parameter '{p.Name}' of '{decl.Name}' cannot have type 'void'.", p.NameSpan);
-            fn.Parameters.Add(new ParameterSymbol(p.Name, p.NameSpan) { Type = type, Declaration = p, Index = fn.Parameters.Count });
+            fn.Parameters.Add(new ParameterSymbol(p.Name, p.NameSpan) { Type = type, Declaration = p, Index = fn.Parameters.Count, IsVariadic = p.IsVariadic });
         }
         if (decl.ReturnType != null)
         {
@@ -1758,6 +1790,21 @@ public sealed partial class SemanticAnalyzer
     {
         result = PrimitiveType.Int;
         if (!left.IsNumeric || !right.IsNumeric) return false;
+        if (left.Kind == TypeKind.Number || right.Kind == TypeKind.Number)
+        {
+            // number with a float/double adopts the binary floating result; with integral or
+            // decimal values it stays number so the runtime can preserve the tag and precision.
+            var other = left.Kind == TypeKind.Number ? right : left;
+            result = other.Kind is TypeKind.Double or TypeKind.Float ? PrimitiveType.Double : PrimitiveType.Number;
+            return true;
+        }
+        if (left.Kind == TypeKind.Decimal || right.Kind == TypeKind.Decimal)
+        {
+            var other = left.Kind == TypeKind.Decimal ? right : left;
+            if (other.Kind is TypeKind.Double or TypeKind.Float or TypeKind.Number) return false;
+            result = PrimitiveType.Decimal;
+            return true;
+        }
         if (left.Kind == TypeKind.Double || right.Kind == TypeKind.Double) { result = PrimitiveType.Double; return true; }
         if (left.Kind == TypeKind.Float || right.Kind == TypeKind.Float) { result = PrimitiveType.Float; return true; }
         var l = left.Kind;
@@ -1785,6 +1832,13 @@ public sealed partial class SemanticAnalyzer
     {
         if (!from.IsNumeric || !to.IsNumeric) return false;
         if (from.Kind == to.Kind) return true;
+        // Every numeric type can become number without losing its tag.
+        if (to.Kind == TypeKind.Number) return true;
+        // number widens to double when a binary floating context is required; other conversions need a cast.
+        if (from.Kind == TypeKind.Number) return to.Kind == TypeKind.Double;
+        // Decimal accepts all integral types; binary floating values require an explicit decimal(...) call.
+        if (to.Kind == TypeKind.Decimal) return from.IsInteger;
+        if (from.Kind == TypeKind.Decimal) return false;
         return from.Kind switch
         {
             TypeKind.SByte => to.Kind is TypeKind.Short or TypeKind.Int or TypeKind.Long or TypeKind.Float or TypeKind.Double,
@@ -1813,6 +1867,8 @@ public sealed partial class SemanticAnalyzer
         TypeKind.ULong => value >= 0,
         TypeKind.Float => true,
         TypeKind.Double => true,
+        TypeKind.Decimal => true,
+        TypeKind.Number => true,
         _ => false,
     };
 
@@ -1946,8 +2002,11 @@ public sealed partial class SemanticAnalyzer
             return IsNullableTarget(to) ? new Conversion(ConversionKind.NullToReference, to) : null;
         }
 
-        if (expression is LiteralExpression { Kind: LiteralKind.Int or LiteralKind.Float } ||
-            expression is UnaryExpression { Operator: UnaryOperator.Negate or UnaryOperator.Plus, Operand: LiteralExpression { Kind: LiteralKind.Int or LiteralKind.Float } })
+        if (to.Kind == TypeKind.Decimal && TryGetDecimalLiteral(expression, out _))
+            return new Conversion(ConversionKind.LiteralNumeric, to);
+
+        if (expression is LiteralExpression { Kind: LiteralKind.Int or LiteralKind.Float or LiteralKind.Decimal } ||
+            expression is UnaryExpression { Operator: UnaryOperator.Negate or UnaryOperator.Plus, Operand: LiteralExpression { Kind: LiteralKind.Int or LiteralKind.Float or LiteralKind.Decimal } })
         {
             if (TryGetConstantNumber(expression, out var number, out var isInteger, out var integerValue) && to.IsNumeric)
             {
@@ -1967,8 +2026,35 @@ public sealed partial class SemanticAnalyzer
 
         if (from.Kind == TypeKind.Null)
             return IsNullableTarget(to) ? new Conversion(ConversionKind.NullToReference, to) : null;
+        var implicitConversion = TryImplicitConversion(from, to);
+        if (implicitConversion is { Kind: ConversionKind.Numeric } && from.Kind == TypeKind.Number && to.Kind == TypeKind.Double)
+            return new Conversion(ConversionKind.NumberToDouble, to);
+        return implicitConversion;
+    }
 
-        return TryImplicitConversion(from, to);
+    /// <summary>Reads a decimal literal from source text without passing through double.</summary>
+    private static bool TryGetDecimalLiteral(Expression expression, out decimal value)
+    {
+        value = 0m;
+        switch (expression)
+        {
+            case LiteralExpression { Kind: LiteralKind.Decimal } lit when lit.Value is decimal d:
+                value = d;
+                return true;
+            case LiteralExpression { Kind: LiteralKind.Int } lit when lit.Value is long l:
+                value = l;
+                return true;
+            case LiteralExpression { Kind: LiteralKind.Float } lit when lit.RawText is { Length: > 0 } raw:
+                return decimal.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+            case UnaryExpression { Operator: UnaryOperator.Negate } unary when TryGetDecimalLiteral(unary.Operand, out var inner):
+                value = -inner;
+                return true;
+            case UnaryExpression { Operator: UnaryOperator.Plus } unary when TryGetDecimalLiteral(unary.Operand, out var positive):
+                value = positive;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private VeyraType? UnifyTypes(IReadOnlyList<VeyraType> types, out SourceSpan? failureSpan)
@@ -2055,7 +2141,7 @@ public sealed partial class SemanticAnalyzer
             return true;
         }
 
-        expressionType = CheckExpression(expression, null);
+        expressionType = CheckExpression(expression, expression is CallExpression ? target : null);
         if (expressionType is ErrorType) return true;
         var conversion = ClassifyExpressionConversion(expression, expressionType, target);
         if (conversion is null)

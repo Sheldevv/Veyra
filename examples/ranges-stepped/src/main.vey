@@ -1,0 +1,12 @@
+using std
+
+fn main() {
+    print("even numbers 0..20 step 2:")
+    for (i in range(0, 20, 2)) { print(i) }
+
+    print("range(1, 10, 3):")
+    for (i in range(1, 10, 3)) { print(i) }
+
+    print("range(10, 0, 2) is empty (wrong direction for a positive step):")
+    for (i in range(10, 0, 2)) { print(i) }
+}

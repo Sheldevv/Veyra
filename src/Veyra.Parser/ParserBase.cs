@@ -617,11 +617,28 @@ public abstract class ParserBase
         {
             SkipNewlines();
             if (Check(TokenKind.RParen)) break;
+            var parameterStart = Current.Span;
+            var isVariadic = false;
+            var usesParams = false;
+            if (Current.Kind == TokenKind.Identifier && Current.Text == "params")
+            {
+                Advance();
+                isVariadic = true;
+                usesParams = true;
+            }
+            if (Match(TokenKind.Ellipsis)) isVariadic = true;
             var nameTok = ExpectIdentifier("parameter name");
             TypeNode? type = null;
             if (Match(TokenKind.Colon))
                 type = ParseType();
-            parameters.Add(new Parameter(nameTok.Text, nameTok.Span, type, type is null ? nameTok.Span : SourceSpan.Combine(nameTok.Span, type.Span)));
+            var parameter = new Parameter(nameTok.Text, nameTok.Span, type, type is null ? nameTok.Span : SourceSpan.Combine(nameTok.Span, type.Span))
+            {
+                IsVariadic = isVariadic,
+                VariadicUsesParams = usesParams,
+            };
+            if (isVariadic)
+                parameter.Span = SourceSpan.Combine(parameterStart, parameter.Span);
+            parameters.Add(parameter);
             SkipNewlines();
             if (!Match(TokenKind.Comma)) break;
             SkipNewlines();
@@ -827,6 +844,7 @@ public abstract class ParserBase
             TokenKind.StarEquals => AssignmentOperator.MultiplyAssign,
             TokenKind.SlashEquals => AssignmentOperator.DivideAssign,
             TokenKind.PercentEquals => AssignmentOperator.ModuloAssign,
+            TokenKind.PowerEquals => AssignmentOperator.PowerAssign,
             TokenKind.AmpEquals => AssignmentOperator.BitAndAssign,
             TokenKind.PipeEquals => AssignmentOperator.BitOrAssign,
             TokenKind.CaretEquals => AssignmentOperator.XorAssign,
@@ -839,7 +857,7 @@ public abstract class ParserBase
 
     protected Expression ParseConditional()
     {
-        var condition = ParseBinary(1);
+        var condition = ParseRange();
         if (Match(TokenKind.Question))
         {
             SkipNewlines();
@@ -853,6 +871,21 @@ public abstract class ParserBase
         return condition;
     }
 
+    protected Expression ParseRange()
+    {
+        var start = ParseBinary(1);
+        if (Check(TokenKind.DotDot) || Check(TokenKind.Ellipsis) || Check(TokenKind.DotDotEquals)
+            || (Current.Kind == TokenKind.Identifier && Current.Text == "until"))
+        {
+            var opToken = Advance();
+            var inclusive = opToken.Kind == TokenKind.DotDotEquals;
+            SkipNewlines();
+            var end = ParseBinary(1);
+            return new RangeExpression(start, end, inclusive, opToken.Text, SourceSpan.Combine(start.Span, end.Span));
+        }
+        return start;
+    }
+
     protected Expression ParseBinary(int minPrecedence)
     {
         var left = ParseUnary();
@@ -860,7 +893,7 @@ public abstract class ParserBase
         {
             var opToken = Advance();
             SkipNewlines();
-            var right = ParseBinary(precedence + 1);
+            var right = ParseBinary(op == BinaryOperator.Power ? precedence : precedence + 1);
             left = new BinaryExpression(op, left, right, opToken.Span, SourceSpan.Combine(left.Span, right.Span));
         }
         return left;
@@ -899,6 +932,7 @@ public abstract class ParserBase
             case TokenKind.Star: op = BinaryOperator.Multiply; precedence = 11; return true;
             case TokenKind.Slash: op = BinaryOperator.Divide; precedence = 11; return true;
             case TokenKind.Percent: op = BinaryOperator.Modulo; precedence = 11; return true;
+            case TokenKind.Power: op = BinaryOperator.Power; precedence = 12; return true;
         }
         return false;
     }
@@ -908,25 +942,25 @@ public abstract class ParserBase
         if (Check(TokenKind.Minus))
         {
             var op = Advance();
-            var operand = ParseUnary();
+            var operand = ParseBinary(12);
             return new UnaryExpression(UnaryOperator.Negate, operand, false, SourceSpan.Combine(op.Span, operand.Span));
         }
         if (Check(TokenKind.Plus))
         {
             var op = Advance();
-            var operand = ParseUnary();
+            var operand = ParseBinary(12);
             return new UnaryExpression(UnaryOperator.Plus, operand, false, SourceSpan.Combine(op.Span, operand.Span));
         }
         if (Check(TokenKind.Bang))
         {
             var op = Advance();
-            var operand = ParseUnary();
+            var operand = ParseBinary(12);
             return new UnaryExpression(UnaryOperator.Not, operand, false, SourceSpan.Combine(op.Span, operand.Span));
         }
         if (Check(TokenKind.Tilde))
         {
             var op = Advance();
-            var operand = ParseUnary();
+            var operand = ParseBinary(12);
             return new UnaryExpression(UnaryOperator.BitwiseNot, operand, false, SourceSpan.Combine(op.Span, operand.Span));
         }
         if (Check(TokenKind.PlusPlus))
@@ -955,10 +989,26 @@ public abstract class ParserBase
         var expr = ParsePrimary();
         while (true)
         {
+            List<TypeNode>? typeArguments = null;
+            if (Check(TokenKind.Less) && expr is IdentifierExpression or MemberAccessExpression && LooksLikeGenericCall())
+            {
+                Advance();
+                typeArguments = new List<TypeNode>();
+                SkipNewlines();
+                while (!Check(TokenKind.Greater) && !AtEnd)
+                {
+                    typeArguments.Add(ParseType());
+                    SkipNewlines();
+                    if (!Match(TokenKind.Comma)) break;
+                    SkipNewlines();
+                }
+                Expect(TokenKind.Greater, "Expected '>' after type arguments");
+            }
             if (Check(TokenKind.LParen))
             {
                 var args = ParseArguments(out var close);
                 var call = new CallExpression(expr, SourceSpan.Combine(expr.Span, close.Span));
+                if (typeArguments is not null) call.TypeArguments.AddRange(typeArguments);
                 call.Arguments.AddRange(args);
                 expr = call;
             }
@@ -1000,6 +1050,36 @@ public abstract class ParserBase
             }
         }
         return expr;
+    }
+
+    private bool LooksLikeGenericCall()
+    {
+        var i = Pos;
+        if (i >= Tokens.Count || Tokens[i].Kind != TokenKind.Less) return false;
+        var depth = 0;
+        for (; i < Tokens.Count; i++)
+        {
+            var kind = Tokens[i].Kind;
+            if (kind == TokenKind.EndOfFile) return false;
+            if (kind == TokenKind.Less) depth++;
+            else if (kind == TokenKind.Greater)
+            {
+                depth--;
+                if (depth == 0) return i + 1 < Tokens.Count && Tokens[i + 1].Kind == TokenKind.LParen;
+            }
+            else if (kind == TokenKind.GreaterGreater)
+            {
+                if (depth < 2) return false;
+                depth -= 2;
+                if (depth == 0) return i + 1 < Tokens.Count && Tokens[i + 1].Kind == TokenKind.LParen;
+            }
+            else if (kind is not (TokenKind.Identifier or TokenKind.Dot or TokenKind.Comma or TokenKind.LBracket
+                or TokenKind.RBracket or TokenKind.Question or TokenKind.Colon))
+            {
+                return false;
+            }
+        }
+        return false;
     }
 
     protected List<Expression> ParseArguments(out Token closeParen)
@@ -1115,6 +1195,10 @@ public abstract class ParserBase
     protected Expression CreateNumberLiteral(Token token, bool negate)
     {
         var span = token.Span;
+        if (token.Value is decimal m)
+        {
+            return new LiteralExpression(negate ? -m : m, LiteralKind.Decimal, span) { RawText = (negate ? "-" : "") + token.Text };
+        }
         if (token.Value is double d)
         {
             return new LiteralExpression(negate ? -d : d, LiteralKind.Float, span) { RawText = (negate ? "-" : "") + token.Text };

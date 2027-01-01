@@ -1,0 +1,16 @@
+using std
+using std.io
+
+fn main() {
+    age = input("Age: ", uint)
+    height = input("Height: ", float)
+    price = input("Price: ", decimal)
+    enabled = input("Enabled? ", bool)
+    amount = input("Amount: ", number)
+
+    print(`Age: ${age}`)
+    print(`Height: ${height}`)
+    print(`Price: ${price}`)
+    print(`Enabled: ${enabled}`)
+    print(`Amount + 1: ${amount + 1}`)
+}

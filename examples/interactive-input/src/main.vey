@@ -1,0 +1,15 @@
+using std
+using std.io
+
+// Demonstrates both typed input syntaxes in one program:
+//   input<T>("message")   generic form
+//   input("message", T)   type-token form
+fn main() {
+    name = input("Name: ")
+    age = input("Age: ", uint)
+    price = input<decimal>("Price: ")
+
+    print(`Hello, ${name}!`)
+    print(`Age: ${age}`)
+    print(`Price: ${price}`)
+}

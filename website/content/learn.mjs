@@ -7,7 +7,7 @@ export const learnSteps = [
 veyra dotnet install
 veyra dotnet info`,
     file: 'terminal',
-    output: `veyra 1.2.0`,
+    output: `veyra 1.2.1`,
   },
   {
     title: 'Your first Veyra program',

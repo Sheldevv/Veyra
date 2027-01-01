@@ -14,6 +14,8 @@ public enum TypeKind
     ULong,
     Float,
     Double,
+    Decimal,
+    Number,
     Bool,
     Char,
     String,
@@ -29,6 +31,7 @@ public enum TypeKind
     Enum,
     Function,
     External,
+    Range,
     Error,
 }
 
@@ -38,14 +41,17 @@ public abstract class VeyraType
     public abstract TypeKind Kind { get; }
     public abstract string DisplayName { get; }
 
-    public bool IsNumeric => Kind is >= TypeKind.Int and <= TypeKind.Double;
+    public bool IsNumeric => Kind is >= TypeKind.Int and <= TypeKind.Number;
     public bool IsInteger => Kind is >= TypeKind.Int and <= TypeKind.ULong;
     public bool IsSignedInteger => Kind is TypeKind.Int or TypeKind.SByte or TypeKind.Short or TypeKind.Long;
     public bool IsUnsignedInteger => Kind is TypeKind.UInt or TypeKind.Byte or TypeKind.UShort or TypeKind.ULong;
     public bool IsFloatingPoint => Kind is TypeKind.Float or TypeKind.Double;
+    public bool IsDecimal => Kind == TypeKind.Decimal;
+    public bool IsNumber => Kind == TypeKind.Number;
+    public bool IsReal => Kind is TypeKind.Float or TypeKind.Double or TypeKind.Decimal;
 
-    public virtual bool IsReferenceType => Kind is TypeKind.String or TypeKind.List or TypeKind.FixedArray or TypeKind.Set
-        or TypeKind.Dict or TypeKind.Class or TypeKind.Null or TypeKind.Dynamic or TypeKind.Function or TypeKind.Error;
+    public virtual bool IsReferenceType => Kind is         TypeKind.String or TypeKind.List or TypeKind.FixedArray or TypeKind.Set
+        or TypeKind.Dict or TypeKind.Class or TypeKind.Null or TypeKind.Dynamic or TypeKind.Function or TypeKind.Range or TypeKind.Error;
 
     public virtual bool IsValueType => !IsReferenceType && Kind != TypeKind.Void;
 
@@ -72,6 +78,8 @@ public sealed class PrimitiveType : VeyraType
     public static readonly PrimitiveType ULong = new(TypeKind.ULong, "ulong");
     public static readonly PrimitiveType Float = new(TypeKind.Float, "float");
     public static readonly PrimitiveType Double = new(TypeKind.Double, "double");
+    public static readonly PrimitiveType Decimal = new(TypeKind.Decimal, "decimal");
+    public static readonly PrimitiveType Number = new(TypeKind.Number, "number");
     public static readonly PrimitiveType Bool = new(TypeKind.Bool, "bool");
     public static readonly PrimitiveType Char = new(TypeKind.Char, "char");
     public static readonly PrimitiveType String = new(TypeKind.String, "string");
@@ -103,6 +111,8 @@ public sealed class PrimitiveType : VeyraType
         "ulong" => ULong,
         "float" => Float,
         "double" => Double,
+        "decimal" => Decimal,
+        "number" => Number,
         "bool" => Bool,
         "char" => Char,
         "string" => String,
@@ -112,6 +122,17 @@ public sealed class PrimitiveType : VeyraType
     };
 
     public static bool IsPrimitiveName(string name) => FromName(name) is not null;
+}
+
+/// <summary>Integer range value produced by <c>a..b</c> or <c>range(...)</c>.</summary>
+public sealed class RangeType : VeyraType
+{
+    public static readonly RangeType Instance = new();
+    private RangeType() { }
+    public override TypeKind Kind => TypeKind.Range;
+    public override string DisplayName => "range";
+    public override bool StructuralEquals(VeyraType other) => other is RangeType;
+    public override int GetHashCode() => (int)Kind * 397;
 }
 
 /// <summary>Dynamic-size typed list: <c>T[]</c>. Maps to VeyraList&lt;T&gt;.</summary>

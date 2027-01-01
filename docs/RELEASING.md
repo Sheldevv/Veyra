@@ -20,12 +20,12 @@ The language server (both `veyra lsp` and `Veyra.LanguageServer`) reads
 `Veyra.Cli.Program.Version`; the release script checks that the CLI, language server source,
 Zed extension, VS Code extension and release notes versions match. Generated browser
 application metadata (`deps.json` in `src/Veyra.CodeGen/CSharpCompilerService.cs`) uses the
-same 1.2.0 version, and the Playground build embeds the same source.
+same 1.2.1 version, and the Playground build embeds the same source.
 
 ## Local packaging
 
 ```bash
-bash scripts/package-release.sh --version 1.2.0 --output release/v1.2.0
+bash scripts/package-release.sh --version 1.2.1 --output release/v1.2.1
 ```
 
 The script produces:
@@ -48,9 +48,9 @@ workflow never overwrites an existing release.
 To publish a release:
 
 ```bash
-git tag -a v1.2.0 -m "Veyra 1.2.0"
-git push origin v1.2.0
+git tag -a v1.2.1 -m "Veyra 1.2.1"
+git push origin v1.2.1
 ```
 
 The workflow requires the default `GITHUB_TOKEN` with `contents: write` permission and a
-checked-in `docs/releases/v1.2.0.md`.
+checked-in `docs/releases/v1.2.1.md`.

@@ -1,0 +1,18 @@
+using std
+using std.io
+
+fn main() {
+    try {
+        age = input<uint>("Age: ")
+        print(`Accepted age: ${age}`)
+    } catch (Error err) {
+        print("Could not read age: " + err.message)
+    }
+
+    try {
+        enabled = input<bool>("Enabled? ")
+        print(`Accepted enabled: ${enabled}`)
+    } catch (Error err) {
+        print("Could not read enabled: " + err.message)
+    }
+}

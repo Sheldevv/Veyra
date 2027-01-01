@@ -1,0 +1,54 @@
+using std
+
+fn Sum(...values: int) -> int {
+    result: int = 0
+    for (value in values) {
+        result += value
+    }
+    return result
+}
+
+fn Join(params parts: string[]) -> string {
+    result: string = ""
+    for (part in parts) {
+        result += part
+    }
+    return result
+}
+
+fn Describe(value: int) -> string {
+    return "fixed overload"
+}
+
+fn Describe(...values: int) -> string {
+    return "variadic overload"
+}
+
+fn Pick(...values: int) -> string { return "int" }
+fn Pick(...values: string) -> string { return "string" }
+
+class Counter(start: int) {
+    fn AddAll(...values: int) -> int {
+        result: int = self.start
+        for (value in values) { result += value }
+        return result
+    }
+    fn Count(...values: int) -> int { return values.length }
+}
+
+fn main() {
+    existing: int[] = [4, 5, 6]
+
+    print("Sum() = " + toString(Sum()))
+    print("Sum(1, 2, 3) = " + toString(Sum(1, 2, 3)))
+    print("Sum(existing) = " + toString(Sum(existing)))
+    print("Join: " + Join("vari", "adic", "!"))
+    print("Describe(1): " + Describe(1))
+    print("Describe(): " + Describe())
+    print("Pick(1, 2): " + Pick(1, 2))
+    print("Pick strings: " + Pick("a", "b"))
+
+    counter = Counter(10)
+    print("method total: " + toString(counter.AddAll(1, 2, 3)))
+    print("method count: " + toString(counter.Count()))
+}

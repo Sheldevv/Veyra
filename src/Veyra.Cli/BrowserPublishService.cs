@@ -45,7 +45,7 @@ public static class BrowserPublishService
             {
                 var names = string.Join(", ", browserFiles.Select(f => Path.GetRelativePath(packageDirectory, f).Replace('\\', '/')));
                 diagnostics.Error("VEY5444",
-                    $"Package '{pair.Key}' {pair.Value} contains native browser-wasm asset(s): {names}. Veyra 1.2.0 browser-wasm publishing does not link package native archives or native libraries. Use a managed browser-compatible package or call JavaScript through std.browser.",
+                    $"Package '{pair.Key}' {pair.Value} contains native browser-wasm asset(s): {names}. Veyra 1.2.1 browser-wasm publishing does not link package native archives or native libraries. Use a managed browser-compatible package or call JavaScript through std.browser.",
                     Veyra.Core.SourceSpan.Synthetic());
                 continue;
             }

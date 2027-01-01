@@ -7,13 +7,15 @@ import { bracketMatching, foldGutter, indentOnInput, syntaxHighlighting, Highlig
 import { lintGutter, lintKeymap, setDiagnostics } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
 
-const KEYWORDS = ['fn', 'class', 'struct', 'enum', 'extends', 'override', 'virtual', 'static', 'const', 'if', 'else', 'while', 'loop', 'for', 'in', 'break', 'continue', 'return', 'match', 'switch', 'case', 'default', 'try', 'catch', 'finally', 'throw', 'new', 'import', 'using', 'as', 'namespace', 'public', 'private', 'internal', 'true', 'false', 'null', 'self', 'this', 'super'];
-const TYPES = ['int', 'uint', 'long', 'ulong', 'short', 'ushort', 'byte', 'sbyte', 'float', 'double', 'decimal', 'bool', 'char', 'string', 'void', 'dynamic', 'object', 'set', 'dict'];
+const KEYWORDS = ['fn', 'class', 'struct', 'enum', 'extends', 'override', 'virtual', 'static', 'const', 'if', 'else', 'while', 'loop', 'for', 'in', 'until', 'params', 'break', 'continue', 'return', 'match', 'switch', 'case', 'default', 'try', 'catch', 'finally', 'throw', 'new', 'import', 'using', 'as', 'namespace', 'public', 'private', 'internal', 'true', 'false', 'null', 'self', 'this', 'super'];
+const TYPES = ['int', 'uint', 'long', 'ulong', 'short', 'ushort', 'byte', 'sbyte', 'float', 'double', 'decimal', 'number', 'bool', 'char', 'string', 'void', 'dynamic', 'object', 'set', 'dict'];
 const BUILTINS = {
   print: 'print(...values) — writes values to the console, separated by spaces.',
   toString: 'toString(value) — formats any value as text. Requires import std.',
   parseInt: 'parseInt(text) -> int — parses an integer. Requires import std.',
   parseFloat: 'parseFloat(text) -> float — parses a floating-point number. Requires import std.',
+  input: 'input(message), input<T>(message) or input(message, T) -> T — reads and validates one line. Requires using std.io. Works in desktop apps and the browser Playground.',
+  range: 'range(stop), range(start, end) or range(start, end, step) — allocation-free integer range for for loops. End is exclusive; step may be negative.',
   length: 'length — number of items in a string, array, set or dictionary.',
   len: 'len — not a Veyra builtin; use value.length instead.',
 };
@@ -36,7 +38,7 @@ const DOCS = {
   'std.math': 'Math standard module: sqrt, pow, clamp, lerp, sin, cos, floor, ceil, round and constants such as pi.',
   'std.text': 'Text standard module: trim, toUpper, toLower, split, join, startsWith, endsWith and more.',
   'std.collections': 'Collections standard module with helpers for lists, sets and dictionaries.',
-  'std.io': 'File and directory helpers. Desktop targets only; not available in the browser Playground.',
+  'std.io': 'Console and file helpers. input() works in desktop apps and the browser Playground; file functions are desktop only.',
   'std.json': 'JSON helpers. Not available in the browser Playground.',
   'std.time': 'Time helpers. Desktop targets expose clock timers and timestamps.',
 };
@@ -97,7 +99,7 @@ const veyraLanguage = StreamLanguage.define({
       if (Object.prototype.hasOwnProperty.call(BUILTINS, word)) return 'variableName.special';
       return 'variableName';
     }
-    if (stream.match(/^(->|=>|==|!=|<=|>=|&&|\|\||\+=|-=|\*=|\/=|%=|\+\+|--|\.\.)/)) return 'operator';
+    if (stream.match(/^(->|=>|==|!=|<=|>=|&&|\|\||\*\*=|\*\*|\+=|-=|\*=|\/=|%=|\+\+|--|\.\.=|\.\.\.|\.\.)/)) return 'operator';
     if (stream.match(/^[+\-*\/%=<>!&|^~?:@]/)) return 'operator';
     if (stream.match(/^[{}()\[\];,.]/)) return 'punctuation';
     stream.next();

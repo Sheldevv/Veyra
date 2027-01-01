@@ -9,6 +9,7 @@ using Veyra.Core.Symbols;
 using Veyra.Core.Syntax;
 using Veyra.Core.Types;
 using Veyra.IR;
+using Veyra.Runtime;
 using Veyra.Semantics;
 
 namespace VeyraPlayground;
@@ -16,6 +17,18 @@ namespace VeyraPlayground;
 public sealed class PlaygroundException : Exception
 {
     public PlaygroundException(string message) : base(message) { }
+}
+
+/// <summary>Raised when the program asks for browser input that has not been supplied yet.</summary>
+public sealed class InputRequestedException : Exception
+{
+    public string Prompt { get; }
+    public string PartialOutput { get; }
+    public InputRequestedException(string prompt, string partialOutput) : base("Input requested")
+    {
+        Prompt = prompt;
+        PartialOutput = partialOutput;
+    }
 }
 
 internal sealed class Env
@@ -118,12 +131,15 @@ internal sealed class Interpreter
     private int _depth;
     private object? _self;
     private string? _selfType;
+    private readonly IReadOnlyList<string> _inputs;
+    private int _inputIndex;
 
-    public Interpreter(IrModule module, SemanticModel model, StringBuilder output)
+    public Interpreter(IrModule module, SemanticModel model, StringBuilder output, IReadOnlyList<string>? inputs = null)
     {
         _module = module;
         _model = model;
         _output = output;
+        _inputs = inputs ?? Array.Empty<string>();
     }
 
     public void Run()
@@ -215,6 +231,8 @@ internal sealed class Interpreter
             TypeKind.Int or TypeKind.UInt or TypeKind.Byte or TypeKind.SByte or TypeKind.Short or TypeKind.UShort
                 or TypeKind.Long or TypeKind.ULong => 0L,
             TypeKind.Float or TypeKind.Double => 0.0,
+            TypeKind.Decimal => 0m,
+            TypeKind.Number => VeyraNumber.FromInt32(0),
             TypeKind.Bool => false,
             TypeKind.Char => '\0',
             TypeKind.String => "",
@@ -430,6 +448,9 @@ internal sealed class Interpreter
             case Dictionary<string, object?> dict:
                 foreach (var key in dict.Keys) yield return key;
                 break;
+            case VeyraRange range:
+                foreach (var value in range) yield return value;
+                break;
             default:
                 throw new PlaygroundException($"Value of type '{iterable.GetType().Name}' is not iterable.");
         }
@@ -544,7 +565,9 @@ internal sealed class Interpreter
         return unary.Operator switch
         {
             UnaryOperator.Not => !ToBool(operand),
-            UnaryOperator.Negate => IsFloating(operand) ? -ToDouble(operand) : -ToLong(operand),
+            UnaryOperator.Negate => operand is VeyraNumber number ? VeyraNumber.Negate(number)
+                : operand is decimal dec ? -dec
+                : IsFloating(operand) ? -ToDouble(operand) : -ToLong(operand),
             UnaryOperator.Plus => operand,
             UnaryOperator.BitwiseNot => ~ToLong(operand),
             _ => operand,
@@ -657,6 +680,8 @@ internal sealed class Interpreter
             uint ui => ui,
             ulong ul => unchecked((long)ul),
             ushort us => us,
+            VeyraNumber number => number.ToInt64(),
+            decimal dec => decimal.ToInt64(decimal.Truncate(dec)),
             char c => c,
             bool boolValue => boolValue ? 1 : 0,
             double d => (long)d,
@@ -675,6 +700,7 @@ internal sealed class Interpreter
             long l => l,
             int i => i,
             decimal m => (double)m,
+            VeyraNumber number => number.ToDouble(),
             bool b => b ? 1 : 0,
             char c => c,
             string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
@@ -692,13 +718,80 @@ internal sealed class Interpreter
         };
     }
 
+    private static VeyraNumber ToNumberValue(object? value) => VeyraRuntime.ToNumber(value);
+
+    private static decimal ToDecimalValue(object? value) => VeyraRuntime.ToDecimal(value);
+
+    private static object? PowValues(object? left, object? right)
+    {
+        if (left is VeyraNumber leftNumber || right is VeyraNumber)
+            return VeyraNumber.Pow(left is VeyraNumber ln ? ln : ToNumberValue(left), right is VeyraNumber rn ? rn : ToNumberValue(right));
+        if (left is decimal || right is decimal)
+        {
+            try { return VeyraRuntime.Pow(ToDecimalValue(left), ToDecimalValue(right)); }
+            catch (VeyraError error) { throw new PlaygroundException(error.Message); }
+        }
+        return VeyraRuntime.Pow(ToDouble(left), ToDouble(right));
+    }
+
     private static object? NumericBinary(BinaryOperator op, object? left, object? right)
     {
+        if (op == BinaryOperator.Power) return PowValues(left, right);
         if (op is BinaryOperator.Equal or BinaryOperator.NotEqual or BinaryOperator.Less or BinaryOperator.LessOrEqual
             or BinaryOperator.Greater or BinaryOperator.GreaterOrEqual)
         {
             var equal = op == BinaryOperator.Equal;
             return equal ? ValueEquals(left, right) : Compare(op, left, right);
+        }
+        if (left is VeyraNumber || right is VeyraNumber)
+        {
+            try
+            {
+                var l = ToNumberValue(left);
+                var r = ToNumberValue(right);
+                return op switch
+                {
+                    BinaryOperator.Add => VeyraNumber.Add(l, r),
+                    BinaryOperator.Subtract => VeyraNumber.Subtract(l, r),
+                    BinaryOperator.Multiply => VeyraNumber.Multiply(l, r),
+                    BinaryOperator.Divide => VeyraNumber.Divide(l, r),
+                    BinaryOperator.Modulo => VeyraNumber.Modulo(l, r),
+                    _ => throw new PlaygroundException("Unsupported number operator."),
+                };
+            }
+            catch (VeyraError error) { throw new PlaygroundException(error.Message); }
+        }
+        if (left is decimal || right is decimal)
+        {
+            if (left is double or float || right is double or float)
+            {
+                var dl = ToDouble(left);
+                var dr = ToDouble(right);
+                return op switch
+                {
+                    BinaryOperator.Add => dl + dr,
+                    BinaryOperator.Subtract => dl - dr,
+                    BinaryOperator.Multiply => dl * dr,
+                    BinaryOperator.Divide => dl / dr,
+                    BinaryOperator.Modulo => dl % dr,
+                    _ => throw new PlaygroundException("Unsupported numeric operator."),
+                };
+            }
+            try
+            {
+                var ml = ToDecimalValue(left);
+                var mr = ToDecimalValue(right);
+                return op switch
+                {
+                    BinaryOperator.Add => ml + mr,
+                    BinaryOperator.Subtract => ml - mr,
+                    BinaryOperator.Multiply => ml * mr,
+                    BinaryOperator.Divide => mr == 0m ? throw new PlaygroundException("Division by zero.") : ml / mr,
+                    BinaryOperator.Modulo => mr == 0m ? throw new PlaygroundException("Division by zero.") : ml % mr,
+                    _ => throw new PlaygroundException("Unsupported decimal operator."),
+                };
+            }
+            catch (OverflowException) { throw new PlaygroundException("Decimal overflow in arithmetic operation."); }
         }
         if (IsFloating(left) || IsFloating(right))
         {
@@ -748,6 +841,10 @@ internal sealed class Interpreter
     private static int Compare(object? left, object? right)
     {
         if (left is string ls && right is string rs) return string.CompareOrdinal(ls, rs);
+        if (left is VeyraNumber || right is VeyraNumber)
+            return VeyraNumber.Compare(ToNumberValue(left), ToNumberValue(right));
+        if ((left is decimal || right is decimal) && left is not (double or float) && right is not (double or float))
+            return ToDecimalValue(left).CompareTo(ToDecimalValue(right));
         if (IsFloating(left) || IsFloating(right)) return ToDouble(left).CompareTo(ToDouble(right));
         return ToLong(left).CompareTo(ToLong(right));
     }
@@ -777,6 +874,10 @@ internal sealed class Interpreter
         if (left is string ls && right is string rs) return ls == rs;
         if (IsNumericLike(left) && IsNumericLike(right))
         {
+            if (left is VeyraNumber || right is VeyraNumber)
+                return VeyraNumber.Equal(ToNumberValue(left), ToNumberValue(right));
+            if ((left is decimal || right is decimal) && left is not (double or float) && right is not (double or float))
+                return ToDecimalValue(left) == ToDecimalValue(right);
             if (IsFloating(left) || IsFloating(right)) return ToDouble(left) == ToDouble(right);
             return ToLong(left) == ToLong(right);
         }
@@ -785,7 +886,7 @@ internal sealed class Interpreter
     }
 
     private static bool IsNumericLike(object? value) =>
-        value is long or int or short or byte or sbyte or uint or ulong or ushort or float or double or decimal;
+        value is long or int or short or byte or sbyte or uint or ulong or ushort or float or double or decimal or VeyraNumber;
 
     // ------------------------------------------------------------------ assignment and lvalues
 
@@ -839,7 +940,10 @@ internal sealed class Interpreter
     {
         var old = GetLValue(increment.Target, env);
         var delta = increment.IsIncrement ? 1L : -1L;
-        object? value = IsFloating(old) ? ToDouble(old) + delta : ToLong(old) + delta;
+        object? value = old is VeyraNumber number
+            ? (increment.IsIncrement ? VeyraNumber.Add(number, VeyraNumber.FromInt32(1)) : VeyraNumber.Subtract(number, VeyraNumber.FromInt32(1)))
+            : old is decimal dec ? dec + delta
+            : IsFloating(old) ? ToDouble(old) + delta : ToLong(old) + delta;
         value = ConvertValue(value, ConversionKind.Numeric, increment.Target.Type);
         SetLValue(increment.Target, value, env);
         return increment.IsPrefix ? value : old;
@@ -1009,22 +1113,89 @@ internal sealed class Interpreter
         return GetMember(Eval(member.Target, env), member.MemberName);
     }
 
+    private List<object?> EvaluateCallArguments(IrCall call, Env env)
+    {
+        var evaluated = call.Arguments.Select(a => Eval(a, env)).ToList();
+        if (!call.IsVariadic) return evaluated;
+        var result = new List<object?>();
+        var start = call.VariadicArgumentStart;
+        for (var i = 0; i < start && i < evaluated.Count; i++) result.Add(evaluated[i]);
+        if (call.VariadicPassesList)
+        {
+            if (start < evaluated.Count) result.Add(evaluated[start]);
+            else result.Add(new List<object?>());
+            return result;
+        }
+        var packed = new List<object?>();
+        var elementType = call.VariadicElementType ?? PrimitiveType.Dynamic;
+        for (var i = start; i < evaluated.Count; i++)
+            packed.Add(ConvertValue(evaluated[i], ConversionKind.Numeric, elementType));
+        result.Add(packed);
+        return result;
+    }
+
+    private object? RequestInput(IrCall call, Env env)
+    {
+        var message = call.Arguments.Count > 0 ? Eval(call.Arguments[0], env) : "";
+        var prompt = message is null ? "null" : Format(message);
+        var target = call.InputType ?? call.Type;
+        if (_inputIndex >= _inputs.Count)
+        {
+            AppendOutput(prompt);
+            throw new InputRequestedException(prompt, _output.ToString());
+        }
+        var line = _inputs[_inputIndex++];
+        AppendOutput(prompt);
+        AppendOutput(line + "\n");
+        try
+        {
+            var parsed = VeyraInput.ParseLine(line, target.DisplayName);
+            return ConvertValue(parsed, ConversionKind.Numeric, target);
+        }
+        catch (VeyraError error)
+        {
+            throw new PlaygroundException(error.Message);
+        }
+        catch (OverflowException)
+        {
+            throw new PlaygroundException($"Input value '{line}' is out of range for '{target.DisplayName}'.");
+        }
+    }
+
     private object? EvalCall(IrCall call, Env env)
     {
         switch (call.Kind)
         {
+            case CallKind.StdInput:
+                return RequestInput(call, env);
+            case CallKind.Range:
+            {
+                var args = call.Arguments.Select(a => Eval(a, env)).ToList();
+                long start = 0, end, step = 1;
+                if (args.Count == 1) end = ToLong(args[0]);
+                else
+                {
+                    start = ToLong(args[0]);
+                    end = args.Count > 1 ? ToLong(args[1]) : start;
+                    if (args.Count >= 3) step = ToLong(args[2]);
+                }
+                if (step == 0) throw new PlaygroundException("Range step cannot be zero.");
+                return VeyraRange.Create(start, end, step, call.RangeInclusive);
+            }
+            case CallKind.NumericConversion:
+                return ConvertNumeric(Eval(call.Arguments[0], env), call.Type);
             case CallKind.UserFunction:
             {
                 var key = call.Function?.CSharpName ?? "";
-                var args = call.Arguments.Select(a => Eval(a, env)).ToList();
+                var args = EvaluateCallArguments(call, env);
                 if (!_functions.TryGetValue(key, out var list))
                     throw new PlaygroundException($"Function '{call.Function?.Name ?? key}' is not available in the Playground.");
-                var fn = PickOverload(list, args.Count);
+                var fn = PickOverload(list, args.Count, call.Function);
                 return Invoke(fn, null, null, args);
             }
             case CallKind.UserMethod:
             {
-                var args = call.Arguments.Select(a => Eval(a, env)).ToList();
+                var args = EvaluateCallArguments(call, env);
                 object? receiver = null;
                 var owner = call.Function?.Owner?.Name ?? "";
                 if (call.Target is not null)
@@ -1045,7 +1216,7 @@ internal sealed class Interpreter
                     var baseName = FindClassBase(_selfType) ?? runtimeOwner;
                     runtimeOwner = baseName;
                 }
-                var method = ResolveMethod(runtimeOwner, methodName, args.Count);
+                var method = ResolveMethod(runtimeOwner, methodName, args.Count, call.Function);
                 if (method is null)
                     throw new PlaygroundException($"Method '{methodName}' was not found on '{runtimeOwner}'.");
                 return Invoke(method, call.Function?.IsStatic == true ? null : (instance ?? (call.Function?.IsStatic == true ? null : _self)), runtimeOwner, args);
@@ -1106,7 +1277,7 @@ internal sealed class Interpreter
         return _classes.TryGetValue(className, out var cls) ? cls.BaseClassName : null;
     }
 
-    private IrFunction? ResolveMethod(string runtimeType, string name, int argumentCount)
+    private IrFunction? ResolveMethod(string runtimeType, string name, int argumentCount, FunctionSymbol? expected = null)
     {
         var current = runtimeType;
         var guard = 0;
@@ -1115,7 +1286,7 @@ internal sealed class Interpreter
             var key = current + "::" + name;
             if (_methods.TryGetValue(key, out var list))
             {
-                var match = PickOverloadOrNull(list, argumentCount);
+                var match = PickOverloadOrNull(list, argumentCount, expected);
                 if (match is not null) return match;
             }
             current = FindClassBase(current) ?? "";
@@ -1123,15 +1294,36 @@ internal sealed class Interpreter
         return null;
     }
 
-    private static IrFunction PickOverload(List<IrFunction> list, int argumentCount)
+    private static bool SignatureMatches(IrFunction function, FunctionSymbol? expected)
     {
-        return PickOverloadOrNull(list, argumentCount) ?? list[0];
+        if (expected is null || function.Parameters.Count != expected.Parameters.Count) return false;
+        for (var i = 0; i < function.Parameters.Count; i++)
+        {
+            if (!string.Equals(function.Parameters[i].Type.DisplayName, expected.Parameters[i].Type.DisplayName, StringComparison.Ordinal)) return false;
+        }
+        return true;
     }
 
-    private static IrFunction? PickOverloadOrNull(List<IrFunction> list, int argumentCount)
+    private static IrFunction PickOverload(List<IrFunction> list, int argumentCount, FunctionSymbol? expected = null)
     {
+        if (expected is not null)
+        {
+            foreach (var fn in list)
+                if (SignatureMatches(fn, expected)) return fn;
+        }
+        return PickOverloadOrNull(list, argumentCount, expected) ?? list[0];
+    }
+
+    private static IrFunction? PickOverloadOrNull(List<IrFunction> list, int argumentCount, FunctionSymbol? expected = null)
+    {
+        if (expected is not null)
+        {
+            foreach (var fn in list)
+                if (SignatureMatches(fn, expected)) return fn;
+        }
         foreach (var fn in list)
         {
+            if (fn.Parameters.Count > 0 && fn.Parameters[^1].IsVariadic && fn.Parameters.Count - 1 <= argumentCount) return fn;
             if (fn.Parameters.Count == argumentCount) return fn;
             if (fn.Parameters.Count > 0 && fn.Parameters[^1].Type.Kind == TypeKind.Dynamic && fn.Parameters.Count - 1 <= argumentCount) return fn;
         }
@@ -1939,10 +2131,12 @@ internal sealed class Interpreter
                 return ConvertDynamicToType(value, target);
             case ConversionKind.Numeric:
             case ConversionKind.LiteralNumeric:
+            case ConversionKind.NumberToDouble:
                 return ConvertNumeric(value, target);
             default:
                 if (target.Kind is TypeKind.Int or TypeKind.UInt or TypeKind.Byte or TypeKind.SByte or TypeKind.Short
-                    or TypeKind.UShort or TypeKind.Long or TypeKind.ULong or TypeKind.Float or TypeKind.Double)
+                    or TypeKind.UShort or TypeKind.Long or TypeKind.ULong or TypeKind.Float or TypeKind.Double
+                    or TypeKind.Decimal or TypeKind.Number)
                     return ConvertNumeric(value, target);
                 return value;
         }
@@ -1955,6 +2149,8 @@ internal sealed class Interpreter
         {
             TypeKind.Int or TypeKind.UInt or TypeKind.Byte or TypeKind.SByte or TypeKind.Short or TypeKind.UShort or TypeKind.Long or TypeKind.ULong => ToLong(value),
             TypeKind.Float or TypeKind.Double => ToDouble(value),
+            TypeKind.Decimal => ToDecimalValue(value),
+            TypeKind.Number => ToNumberValue(value),
             TypeKind.Bool => ToBool(value),
             TypeKind.String => AsText(value),
             _ => value,
@@ -1978,6 +2174,10 @@ internal sealed class Interpreter
             case TypeKind.Float:
             case TypeKind.Double:
                 return ToDouble(value);
+            case TypeKind.Decimal:
+                return ToDecimalValue(value);
+            case TypeKind.Number:
+                return ToNumberValue(value);
             case TypeKind.Bool:
                 return ToBool(value);
             case TypeKind.Char:
@@ -2011,6 +2211,8 @@ internal sealed class Interpreter
             case char c: return c.ToString();
             case float f: return f.ToString("R", CultureInfo.InvariantCulture);
             case double d: return d.ToString("R", CultureInfo.InvariantCulture);
+            case decimal m: return m.ToString(CultureInfo.InvariantCulture);
+            case VeyraNumber n: return n.ToString();
             case long l: return l.ToString(CultureInfo.InvariantCulture);
             case int i: return i.ToString(CultureInfo.InvariantCulture);
             case VClosure: return "<function>";

@@ -23,6 +23,8 @@ public enum TokenKind
     Comma,
     Dot,
     DotDot,
+    DotDotEquals, // ..=
+    Ellipsis,     // ...
     Colon,
     Semicolon,
     Arrow,        // ->
@@ -35,6 +37,8 @@ public enum TokenKind
     Plus,
     Minus,
     Star,
+    Power,        // **
+    PowerEquals,  // **=
     Slash,
     Percent,
     PlusPlus,

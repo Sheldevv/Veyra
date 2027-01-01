@@ -1,0 +1,15 @@
+using std
+
+fn main() {
+    print("2 ** 3 = " + toString(2 ** 3))
+    print("16 ** 2 = " + toString(16 ** 2))
+    print("2.5 ** 3 = " + toString(2.5 ** 3))
+    print("2 ** 3 ** 2 = " + toString(2 ** 3 ** 2))
+    print("2 * 3 ** 2 = " + toString(2 * 3 ** 2))
+    print("-2 ** 2 = " + toString(-2 ** 2))
+    print("(-2) ** 2 = " + toString((-2) ** 2))
+    print("2 ** -1 = " + toString(2 ** -1))
+    print("decimal(2) ** 10 = " + toString(decimal(2) ** 10))
+    print("number(3) ** 4 = " + toString(number(3) ** 4))
+    print("16 ** 49 > 1000.0 = " + toString(16 ** 49 > 1000.0))
+}

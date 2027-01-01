@@ -1,0 +1,22 @@
+using std
+
+fn main() {
+    a: number = 10
+    b: number = 3.14
+    c: number = 255u
+    d: number = 1.25m
+
+    print("number + number (double): " + toString(a + b))
+    print("number / int: " + toString(a / 3))
+    print("number + int: " + toString(c + 1))
+    print("number + decimal: " + toString(d + 0.5m))
+    print("number + double: " + toString(a + 1.5))
+
+    price: decimal = 19.99
+    print("decimal * int: " + toString(price * 2))
+    print("decimal + int: " + toString(price + 1))
+    print("double + int: " + toString(2.5 + 2))
+
+    ratio: double = a
+    print("number widened to double: " + toString(ratio))
+}

@@ -1,6 +1,6 @@
 id = "veyra"
 name = "Veyra"
-version = "1.2.0"
+version = "1.2.1"
 schema_version = 1
 authors = ["Sheldevv"]
 description = "Veyra language support for Zed: .vey files, Tree-sitter highlighting, outline, indentation, brackets, and the Veyra language server."

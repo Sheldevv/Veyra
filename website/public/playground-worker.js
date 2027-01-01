@@ -22,10 +22,14 @@ async function boot() {
 }
 
 self.onmessage = async (event) => {
-  const { id, cmd, source } = event.data || {};
+  const { id, cmd, source, inputs } = event.data || {};
   try {
     if (!api) await boot();
-    const raw = cmd === 'compile' ? api.compile(source ?? '') : api.run(source ?? '');
+    const raw = cmd === 'compile'
+      ? api.compile(source ?? '')
+      : cmd === 'runWithInputs'
+        ? api.runWithInputs(source ?? '', JSON.stringify(Array.isArray(inputs) ? inputs : []))
+        : api.run(source ?? '');
     self.postMessage({ type: 'result', id, raw });
   } catch (error) {
     self.postMessage({ type: 'error', id, error: String(error?.stack ?? error) });

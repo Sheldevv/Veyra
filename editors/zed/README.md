@@ -22,7 +22,7 @@ in [Zed](https://zed.dev).
 ## Requirements
 
 - [Zed](https://zed.dev) with extension support (recent releases).
-- [Veyra](https://github.com/Sheldevv/Veyra/releases) 1.2.0 or newer, with the `veyra` executable
+- [Veyra](https://github.com/Sheldevv/Veyra/releases) 1.2.1 or newer, with the `veyra` executable
   on your `PATH` together with `Veyra.Runtime.dll` in the same folder.
 - For the LSP features, your Zed version must support the bundled extension API
   (`zed_extension_api` 0.7.0).

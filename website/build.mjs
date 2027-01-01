@@ -405,6 +405,11 @@ function buildPlayground() {
       <div class="pg-pane-head"><span>Console</span><span class="mono" id="pg-timing"></span></div>
       <div class="pg-output-wrap">
         <pre class="pg-output" id="pg-output" aria-live="polite" tabindex="0"></pre>
+        <form class="pg-input-form" id="pg-input-form" hidden autocomplete="off">
+          <label for="pg-input-field" id="pg-input-prompt">Input:</label>
+          <input id="pg-input-field" name="pg-input-field" type="text" spellcheck="false" autocomplete="off" aria-label="Program input">
+          <button type="submit" class="btn btn-primary" id="pg-input-submit">Send</button>
+        </form>
         <div class="pg-diagnostics" id="pg-diagnostics" aria-label="Compiler diagnostics"><h3>Diagnostics</h3><div id="pg-diag-list"></div></div>
       </div>
     </section>

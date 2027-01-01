@@ -14,6 +14,9 @@ public sealed partial class SemanticAnalyzer
         public ExternalMethodInfo? ExternalMethod { get; init; }
         public List<VeyraType> ParamTypes { get; } = new();
         public List<bool> HasDefault { get; } = new();
+        public bool IsVariadic { get; set; }
+        public int VariadicFixedCount { get; set; }
+        public VeyraType? VariadicElementType { get; set; }
         public string Name { get; init; } = "";
         public int Order { get; init; }
         public VeyraType? KnownReturnType { get; init; }
@@ -24,6 +27,8 @@ public sealed partial class SemanticAnalyzer
     {
         public CallCandidate Candidate { get; }
         public List<Conversion?> Conversions { get; }
+        public List<VeyraType> MatchedTypes { get; set; } = new();
+        public bool VariadicPassesList { get; set; }
 
         public SelectedOverload(CallCandidate candidate, List<Conversion?> conversions)
         {
@@ -55,23 +60,35 @@ public sealed partial class SemanticAnalyzer
         ConversionKind.ExternalToBool or ConversionKind.BoolToExternal or ConversionKind.BooleanTrueOperator => 4,
         ConversionKind.ToDynamic => 5,
         ConversionKind.ToBool => 6,
+        ConversionKind.NumberToDouble => 2,
         _ => 7,
     };
 
     private static bool PreferCandidate(CallCandidate candidate, CallCandidate current)
     {
+        if (candidate.IsVariadic != current.IsVariadic) return !candidate.IsVariadic;
         if (candidate.IsNative != current.IsNative) return !candidate.IsNative;
         return candidate.Order < current.Order;
     }
 
     private static bool ArityFits(CallCandidate candidate, int count)
     {
-        var required = 0;
+        if (candidate.IsVariadic)
+        {
+            var fixedCount = candidate.VariadicFixedCount;
+            var required = 0;
+            for (var i = 0; i < fixedCount; i++)
+            {
+                if (i >= candidate.HasDefault.Count || !candidate.HasDefault[i]) required = i + 1;
+            }
+            return count >= required && count >= fixedCount;
+        }
+        var requiredNonVariadic = 0;
         for (var i = 0; i < candidate.ParamTypes.Count; i++)
         {
-            if (i >= candidate.HasDefault.Count || !candidate.HasDefault[i]) required = i + 1;
+            if (i >= candidate.HasDefault.Count || !candidate.HasDefault[i]) requiredNonVariadic = i + 1;
         }
-        return count >= required && count <= candidate.ParamTypes.Count;
+        return count >= requiredNonVariadic && count <= candidate.ParamTypes.Count;
     }
 
     private static string CandidateSignature(CallCandidate candidate)
@@ -125,47 +142,57 @@ public sealed partial class SemanticAnalyzer
 
         SelectedOverload? best = null;
         var bestScore = int.MaxValue;
+        var ambiguous = false;
         foreach (var candidate in candidates)
         {
             if (!ArityFits(candidate, args.Count)) continue;
             var score = 0;
             var ok = true;
             var conversions = new List<Conversion?>();
-            for (var i = 0; i < args.Count; i++)
+            var matchedTypes = new List<VeyraType>();
+            var directList = false;
+            var fixedCount = candidate.IsVariadic ? candidate.VariadicFixedCount : candidate.ParamTypes.Count;
+            for (var i = 0; i < args.Count && i < fixedCount; i++)
             {
-                var arg = args[i];
-                var parameterType = candidate.ParamTypes[i];
-                if (IsDeferredArgument(arg))
+                if (!TryMatchCallArgument(args[i], candidate.ParamTypes[i], ref score, conversions, matchedTypes))
                 {
-                    if (IsDeferredCompatible(arg, parameterType))
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && candidate.IsVariadic)
+            {
+                var elementType = candidate.VariadicElementType!;
+                var listType = candidate.ParamTypes[^1];
+                var trailing = args.Count - fixedCount;
+                if (trailing == 1 && IsDirectVariadicList(args[fixedCount], listType))
+                {
+                    directList = true;
+                    if (!TryMatchCallArgument(args[fixedCount], listType, ref score, conversions, matchedTypes))
+                        ok = false;
+                }
+                else
+                {
+                    for (var i = fixedCount; i < args.Count; i++)
                     {
-                        score += 2;
-                        conversions.Add(null);
-                        continue;
+                        if (!TryMatchCallArgument(args[i], elementType, ref score, conversions, matchedTypes))
+                        {
+                            ok = false;
+                            break;
+                        }
                     }
-                    ok = false;
-                    break;
                 }
-                var argType = _model.TypeOf(arg);
-                if (argType is ErrorType || parameterType is ErrorType)
-                {
-                    conversions.Add(Conversion.None);
-                    continue;
-                }
-                var conversion = ClassifyExpressionConversion(arg, argType, parameterType);
-                if (conversion is null)
-                {
-                    ok = false;
-                    break;
-                }
-                score += ConversionScore(conversion.Value);
-                conversions.Add(conversion);
             }
             if (!ok) continue;
             if (best is null || score < bestScore || (score == bestScore && PreferCandidate(candidate, best.Candidate)))
             {
-                best = new SelectedOverload(candidate, conversions);
+                best = new SelectedOverload(candidate, conversions) { VariadicPassesList = directList, MatchedTypes = matchedTypes };
                 bestScore = score;
+                ambiguous = false;
+            }
+            else if (score == bestScore && candidate.IsVariadic && best.Candidate.IsVariadic)
+            {
+                ambiguous = true;
             }
         }
 
@@ -174,12 +201,17 @@ public sealed partial class SemanticAnalyzer
             if (candidates.Count > 0) ReportNoOverload(candidates, args, displayName, span);
             return null;
         }
+        if (ambiguous)
+        {
+            var signatures = string.Join("; ", candidates.Where(c => c.IsVariadic).Select(CandidateSignature).Distinct());
+            Error("VEY3119", $"Call to '{displayName}' is ambiguous between variadic overloads: {signatures}.", span);
+            return null;
+        }
 
-        var chosen = best.Candidate;
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            var parameterType = chosen.ParamTypes[i];
+            var parameterType = best.MatchedTypes[i];
             if (IsDeferredArgument(arg))
             {
                 if (!_model.Types.ContainsKey(arg))
@@ -203,6 +235,45 @@ public sealed partial class SemanticAnalyzer
         return best;
     }
 
+    private bool TryMatchCallArgument(Expression arg, VeyraType parameterType, ref int score, List<Conversion?> conversions, List<VeyraType> matchedTypes)
+    {
+        matchedTypes.Add(parameterType);
+        if (IsDeferredArgument(arg))
+        {
+            if (IsDeferredCompatible(arg, parameterType))
+            {
+                score += 2;
+                conversions.Add(null);
+                return true;
+            }
+            conversions.Add(null);
+            return false;
+        }
+        var argType = _model.TypeOf(arg);
+        if (argType is ErrorType || parameterType is ErrorType)
+        {
+            conversions.Add(Conversion.None);
+            return true;
+        }
+        var conversion = ClassifyExpressionConversion(arg, argType, parameterType);
+        if (conversion is null)
+        {
+            conversions.Add(null);
+            return false;
+        }
+        score += ConversionScore(conversion.Value);
+        conversions.Add(conversion);
+        return true;
+    }
+
+    private bool IsDirectVariadicList(Expression argument, VeyraType listType)
+    {
+        if (IsDeferredArgument(argument)) return IsDeferredCompatible(argument, listType);
+        var argType = _model.TypeOf(argument);
+        if (argType is ErrorType) return false;
+        return ClassifyExpressionConversion(argument, argType, listType) is not null;
+    }
+
     private static List<CallCandidate> BuildFunctionCandidates(IEnumerable<FunctionSymbol> functions)
     {
         var list = new List<CallCandidate>();
@@ -213,6 +284,12 @@ public sealed partial class SemanticAnalyzer
             {
                 candidate.ParamTypes.Add(parameter.Type);
                 candidate.HasDefault.Add(false);
+            }
+            if (fn.Parameters.Count > 0 && fn.Parameters[^1].IsVariadic && fn.Parameters[^1].Type is ListType variadicList)
+            {
+                candidate.IsVariadic = true;
+                candidate.VariadicFixedCount = fn.Parameters.Count - 1;
+                candidate.VariadicElementType = variadicList.ElementType;
             }
             list.Add(candidate);
         }
@@ -255,12 +332,12 @@ public sealed partial class SemanticAnalyzer
     // Call expressions
     // -----------------------------------------------------------------------
 
-    private VeyraType CheckCall(CallExpression call)
+    private VeyraType CheckCall(CallExpression call, VeyraType? expected = null)
     {
         switch (call.Callee)
         {
             case IdentifierExpression identifier:
-                return CheckIdentifierCall(call, identifier);
+                return CheckIdentifierCall(call, identifier, expected);
             case MemberAccessExpression member:
                 return CheckMemberCall(call, member);
             case SuperExpression:
@@ -321,7 +398,7 @@ public sealed partial class SemanticAnalyzer
         return functionType.ReturnType;
     }
 
-    private VeyraType CheckIdentifierCall(CallExpression call, IdentifierExpression id)
+    private VeyraType CheckIdentifierCall(CallExpression call, IdentifierExpression id, VeyraType? expected = null)
     {
         var symbol = LookupValueSymbol(id.Name);
         if (symbol is not null)
@@ -391,15 +468,20 @@ public sealed partial class SemanticAnalyzer
                 return ErrorType.Instance;
             }
             var resultType = function.IsNative ? function.ReturnType : ResolveFunctionReturnType(function);
-            _model.Calls[call] = new ResolvedCall
+            var functionCall = new ResolvedCall
             {
                 Kind = function.IsNative ? CallKind.NativeFunction : CallKind.UserFunction,
                 Function = function,
                 ResultType = resultType,
             };
+            ApplyVariadicInfo(functionCall, selected);
+            _model.Calls[call] = functionCall;
             _model.Symbols[id] = function;
             return resultType;
         }
+
+        if (id.Name == "input" && TryCheckInputCall(call, id, expected, out var inputResult)) return inputResult;
+        if (id.Name == "range" && TryCheckRangeCall(call, id, out var rangeResult)) return rangeResult;
 
         // Namespaced standard library modules exposed with 'using std.<module>'.
         if (TryCheckStdModuleFunctionCall(call, id, out var stdModuleResult)) return stdModuleResult;
@@ -440,6 +522,8 @@ public sealed partial class SemanticAnalyzer
             return PrimitiveType.Void;
         }
 
+        if (TryCheckNumericConversionCall(call, id, out var convertedResult)) return convertedResult;
+
         // Constructor call through a type name, e.g. Player("Ada", 10).
         var constructionTarget = TryResolveConstructionTarget(id.Name, id.Span, out var attempted);
         if (attempted)
@@ -477,6 +561,197 @@ public sealed partial class SemanticAnalyzer
             return true;
         }
         return false;
+    }
+
+    private static void ApplyVariadicInfo(ResolvedCall resolved, SelectedOverload selected)
+    {
+        if (!selected.Candidate.IsVariadic) return;
+        resolved.IsVariadicCall = true;
+        resolved.VariadicArgumentStart = selected.Candidate.VariadicFixedCount;
+        resolved.VariadicElementType = selected.Candidate.VariadicElementType;
+        resolved.VariadicPassesList = selected.VariadicPassesList;
+    }
+
+    private static bool IsSupportedInputType(VeyraType type) => type is PrimitiveType && type.Kind is
+        TypeKind.Int or TypeKind.UInt or TypeKind.Byte or TypeKind.SByte or TypeKind.Short or TypeKind.UShort or
+        TypeKind.Long or TypeKind.ULong or TypeKind.Float or TypeKind.Double or TypeKind.Decimal or TypeKind.Number or
+        TypeKind.Bool or TypeKind.String or TypeKind.Char;
+
+    private VeyraType ValidateInputType(VeyraType type, SourceSpan span)
+    {
+        if (type is ErrorType) return ErrorType.Instance;
+        if (!IsSupportedInputType(type))
+        {
+            Error("VEY3136", $"input does not support type '{type.DisplayName}'. Supported types: int, uint, byte, sbyte, short, ushort, long, ulong, float, double, decimal, number, bool, string, char.", span);
+            return ErrorType.Instance;
+        }
+        return type;
+    }
+
+    private VeyraType ResolveInputTypeArgument(TypeNode node)
+    {
+        var type = ResolveType(node);
+        return ValidateInputType(type, node.Span);
+    }
+
+    private bool IsTypeTokenExpression(Expression expression)
+    {
+        if (expression is not IdentifierExpression identifier) return false;
+        if (PrimitiveType.FromName(identifier.Name) is not null) return true;
+        if (_types.ContainsKey(identifier.Name) || _nativeStructs.ContainsKey(identifier.Name) || _nativeEnums.ContainsKey(identifier.Name))
+            return true;
+        return LookupValueSymbol(identifier.Name) is null;
+    }
+
+    private VeyraType ResolveInputTypeToken(Expression expression)
+    {
+        if (expression is not IdentifierExpression identifier)
+        {
+            Error("VEY3133", "The second argument of 'input' must be a type token such as uint, decimal, bool or string.", expression.Span);
+            return ErrorType.Instance;
+        }
+        if (PrimitiveType.FromName(identifier.Name) is { } primitive)
+            return ValidateInputType(primitive, identifier.Span);
+        if (_types.TryGetValue(identifier.Name, out var symbol))
+            return ValidateInputType(symbol.Type, identifier.Span);
+        if (_nativeStructs.ContainsKey(identifier.Name) || _nativeEnums.ContainsKey(identifier.Name))
+        {
+            Error("VEY3136", $"input does not support native type '{identifier.Name}'.", identifier.Span);
+            return ErrorType.Instance;
+        }
+        Error("VEY3002", $"Unknown type '{identifier.Name}' passed to input. Supported types: int, uint, byte, sbyte, short, ushort, long, ulong, float, double, decimal, number, bool, string, char.", identifier.Span);
+        return ErrorType.Instance;
+    }
+
+    private bool TryCheckInputCall(CallExpression call, IdentifierExpression id, VeyraType? expected, out VeyraType result)
+    {
+        result = ErrorType.Instance;
+        if (!_stdImported && !_usingStdModules.Contains("io"))
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3094", "Function 'input' is not available. Add 'using std.io' at the top of the file to use std.io.input().", id.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, ResultType = ErrorType.Instance };
+            return true;
+        }
+
+        if (call.TypeArguments.Count > 1)
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3133", "input accepts at most one type argument, for example input<decimal>(\"Price: \").", call.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, ResultType = ErrorType.Instance };
+            return true;
+        }
+
+        VeyraType? explicitType = null;
+        Expression? messageArgument = null;
+        if (call.TypeArguments.Count == 1)
+        {
+            explicitType = ResolveInputTypeArgument(call.TypeArguments[0]);
+            if (call.Arguments.Count != 1)
+            {
+                CheckArgsLoosely(call);
+                Error("VEY3133", "input<T>(message) expects exactly one message argument.", call.Span);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, ResultType = ErrorType.Instance };
+                return true;
+            }
+            messageArgument = call.Arguments[0];
+        }
+        else if (call.Arguments.Count == 2)
+        {
+            if (!IsTypeTokenExpression(call.Arguments[1]))
+            {
+                CheckArgsLoosely(call);
+                Error("VEY3133", "The second argument of 'input' must be a type token such as uint, decimal, bool or string. Use input<T>(message) or input(message, T).", call.Arguments[1].Span);
+                _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, ResultType = ErrorType.Instance };
+                return true;
+            }
+            explicitType = ResolveInputTypeToken(call.Arguments[1]);
+            messageArgument = call.Arguments[0];
+        }
+        else if (call.Arguments.Count == 1)
+        {
+            messageArgument = call.Arguments[0];
+            if (expected is not null && expected is not ErrorType && IsSupportedInputType(expected))
+                explicitType = expected;
+        }
+        else
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3133", "input expects a message argument: input(message), input<T>(message) or input(message, T).", call.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, ResultType = ErrorType.Instance };
+            return true;
+        }
+
+        CheckAssignable(messageArgument!, PrimitiveType.String, out _);
+        var targetType = explicitType ?? PrimitiveType.String;
+        result = targetType;
+        _model.Calls[call] = new ResolvedCall { Kind = CallKind.StdInput, InputType = targetType, ResultType = targetType };
+        return true;
+    }
+
+    private bool TryCheckRangeCall(CallExpression call, IdentifierExpression id, out VeyraType result)
+    {
+        result = RangeType.Instance;
+        if (call.Arguments.Count < 1 || call.Arguments.Count > 3)
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3124", $"range expects 1, 2 or 3 arguments (stop), (start, end) or (start, end, step), but {call.Arguments.Count} were given.", call.Span);
+            return true;
+        }
+        for (var i = 0; i < call.Arguments.Count; i++)
+        {
+            var arg = call.Arguments[i];
+            var argType = CheckExpression(arg, null);
+            if (argType is ErrorType) continue;
+            if (!argType.IsInteger)
+            {
+                Error("VEY3124", $"range() arguments must be integers, not '{argType.DisplayName}'.", arg.Span);
+            }
+            if (i == 2 && TryEvaluateIntConstant(arg, out var step) && step == 0)
+            {
+                Error("VEY3125", "range() step cannot be zero.", arg.Span);
+            }
+        }
+        _model.Calls[call] = new ResolvedCall { Kind = CallKind.Range, ResultType = RangeType.Instance };
+        return true;
+    }
+
+    private bool TryCheckNumericConversionCall(CallExpression call, IdentifierExpression id, out VeyraType result)
+    {
+        result = ErrorType.Instance;
+        var primitive = PrimitiveType.FromName(id.Name);
+        if (primitive is null) return false;
+        if (!primitive.IsNumeric && primitive.Kind != TypeKind.Char) return false;
+        if (call.TypeArguments.Count > 0 || call.Arguments.Count != 1)
+        {
+            CheckArgsLoosely(call);
+            Error("VEY3137", $"Conversion to '{id.Name}' expects exactly one value, for example {id.Name}(value).", call.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.NumericConversion, ResultType = ErrorType.Instance };
+            return true;
+        }
+        var argument = call.Arguments[0];
+        var argumentType = CheckExpression(argument, null);
+        if (argumentType is ErrorType)
+        {
+            result = primitive;
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.NumericConversion, ResultType = primitive };
+            return true;
+        }
+        var compatible = (argumentType.IsNumeric && primitive.IsNumeric)
+            || (argumentType.Kind == TypeKind.Char && primitive.IsNumeric)
+            || (argumentType.IsInteger && primitive.Kind == TypeKind.Char);
+        if (!compatible)
+        {
+            var hint = argumentType == PrimitiveType.String
+                ? " Parse text explicitly, for example with parseInt, parseFloat or input<decimal>()."
+                : "";
+            Error("VEY3137", $"Cannot convert value of type '{argumentType.DisplayName}' to '{primitive.DisplayName}'.{hint}", argument.Span);
+            _model.Calls[call] = new ResolvedCall { Kind = CallKind.NumericConversion, ResultType = ErrorType.Instance };
+            return true;
+        }
+        result = primitive;
+        _model.Calls[call] = new ResolvedCall { Kind = CallKind.NumericConversion, ResultType = primitive };
+        return true;
     }
 
     private bool TryCheckStdModuleFunctionCall(CallExpression call, IdentifierExpression id, out VeyraType result)
@@ -947,12 +1222,14 @@ public sealed partial class SemanticAnalyzer
             return ErrorType.Instance;
         }
         var resultType = function.IsNative ? function.ReturnType : ResolveFunctionReturnType(function);
-        _model.Calls[call] = new ResolvedCall
+        var namespacedCall = new ResolvedCall
         {
             Kind = function.IsNative ? CallKind.NativeFunction : CallKind.UserFunction,
             Function = function,
             ResultType = resultType,
         };
+        ApplyVariadicInfo(namespacedCall, selected);
+        _model.Calls[call] = namespacedCall;
         return resultType;
     }
 
@@ -987,7 +1264,7 @@ public sealed partial class SemanticAnalyzer
             return ErrorType.Instance;
         }
         var resultType = ResolveFunctionReturnType(function);
-        _model.Calls[call] = new ResolvedCall
+        var staticCall = new ResolvedCall
         {
             Kind = CallKind.UserMethod,
             Function = function,
@@ -996,6 +1273,8 @@ public sealed partial class SemanticAnalyzer
             ReceiverType = owner.Type,
             DeclaringTypeCsName = (function.Owner ?? owner).CSharpTypeName,
         };
+        ApplyVariadicInfo(staticCall, selected);
+        _model.Calls[call] = staticCall;
         return resultType;
     }
 
@@ -1155,7 +1434,7 @@ public sealed partial class SemanticAnalyzer
             return ErrorType.Instance;
         }
         var resultType = ResolveFunctionReturnType(function);
-        _model.Calls[call] = new ResolvedCall
+        var methodCall = new ResolvedCall
         {
             Kind = CallKind.UserMethod,
             Function = function,
@@ -1164,6 +1443,8 @@ public sealed partial class SemanticAnalyzer
             IsSuperCall = isSuperCall,
             ReceiverType = receiverType,
         };
+        ApplyVariadicInfo(methodCall, selected);
+        _model.Calls[call] = methodCall;
         return resultType;
     }
 

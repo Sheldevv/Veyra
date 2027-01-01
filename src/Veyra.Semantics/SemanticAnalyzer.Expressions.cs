@@ -43,7 +43,9 @@ public sealed partial class SemanticAnalyzer
             case ConditionalExpression conditional:
                 return CheckConditional(conditional, expected);
             case CallExpression call:
-                return CheckCall(call);
+                return CheckCall(call, expected);
+            case RangeExpression range:
+                return CheckRangeExpression(range);
             case MemberAccessExpression member:
                 return CheckMemberAccess(member);
             case IndexExpression index:
@@ -74,6 +76,7 @@ public sealed partial class SemanticAnalyzer
     {
         LiteralKind.Int => PrimitiveType.Int,
         LiteralKind.Float => PrimitiveType.Double,
+        LiteralKind.Decimal => PrimitiveType.Decimal,
         LiteralKind.String => PrimitiveType.String,
         LiteralKind.Bool => PrimitiveType.Bool,
         LiteralKind.Char => PrimitiveType.Char,
@@ -365,6 +368,8 @@ public sealed partial class SemanticAnalyzer
 
         switch (op)
         {
+            case BinaryOperator.Power:
+                return CheckPowerArithmetic(binary, leftType, rightType);
             case BinaryOperator.Add:
                 if (leftType.Kind == TypeKind.String || rightType.Kind == TypeKind.String)
                 {
@@ -389,11 +394,12 @@ public sealed partial class SemanticAnalyzer
             case BinaryOperator.GreaterOrEqual:
                 if (leftType.IsNumeric && rightType.IsNumeric)
                 {
-                    if (!TryPromoteNumeric(leftType, rightType, out _))
+                    if (!TryPromoteNumeric(leftType, rightType, out var comparisonType))
                     {
                         Error("VEY3080", $"Operator '{OperatorText(op)}' cannot be applied to operands of type '{leftType.DisplayName}' and '{rightType.DisplayName}'.", binary.OperatorSpan);
                         return ErrorType.Instance;
                     }
+                    RecordNumericBinaryConversions(binary.Left, leftType, binary.Right, rightType, comparisonType);
                     _model.Binaries[binary] = new ResolvedBinary { Kind = BinaryKind.Comparison, ResultType = PrimitiveType.Bool };
                     return PrimitiveType.Bool;
                 }
@@ -442,11 +448,77 @@ public sealed partial class SemanticAnalyzer
                 Error("VEY3080", $"Operator '{OperatorText(op)}' cannot be applied to operands of type '{leftType.DisplayName}' and '{rightType.DisplayName}'.", binary.OperatorSpan);
                 return ErrorType.Instance;
             }
+            RecordNumericBinaryConversions(binary.Left, leftType, binary.Right, rightType, result);
             _model.Binaries[binary] = new ResolvedBinary { Kind = BinaryKind.Numeric, ResultType = result };
             return result;
         }
         Error("VEY3080", $"Operator '{OperatorText(op)}' cannot be applied to operands of type '{leftType.DisplayName}' and '{rightType.DisplayName}'.", binary.OperatorSpan);
         return ErrorType.Instance;
+    }
+
+    private VeyraType CheckPowerArithmetic(BinaryExpression binary, VeyraType leftType, VeyraType rightType)
+    {
+        if (!leftType.IsNumeric || !rightType.IsNumeric)
+        {
+            Error("VEY3080", $"Operator '**' requires numeric operands, not '{leftType.DisplayName}' and '{rightType.DisplayName}'.", binary.OperatorSpan);
+            return ErrorType.Instance;
+        }
+        VeyraType result;
+        if (leftType.Kind == TypeKind.Number || rightType.Kind == TypeKind.Number)
+        {
+            result = PrimitiveType.Number;
+        }
+        else if (leftType.Kind == TypeKind.Decimal || rightType.Kind == TypeKind.Decimal)
+        {
+            var other = leftType.Kind == TypeKind.Decimal ? rightType : leftType;
+            if (other.Kind is TypeKind.Double or TypeKind.Float)
+            {
+                Error("VEY3080", $"Operator '**' cannot combine decimal with '{other.DisplayName}'. Convert the value explicitly with decimal(...) or double(...).", binary.OperatorSpan);
+                return ErrorType.Instance;
+            }
+            result = PrimitiveType.Decimal;
+        }
+        else if (leftType.Kind is TypeKind.Double or TypeKind.Float || rightType.Kind is TypeKind.Double or TypeKind.Float)
+        {
+            result = PrimitiveType.Double;
+        }
+        else
+        {
+            // Integer ** integer preserves exact integral results while it fits in Int64 and
+            // falls back to double on overflow; the tagged number type carries both cases.
+            result = PrimitiveType.Number;
+        }
+        RecordNumericBinaryConversions(binary.Left, leftType, binary.Right, rightType, result);
+        _model.Binaries[binary] = new ResolvedBinary { Kind = BinaryKind.Numeric, ResultType = result };
+        return result;
+    }
+
+    private void RecordNumericBinaryConversions(Expression leftExpr, VeyraType leftType, Expression rightExpr, VeyraType rightType, VeyraType result)
+    {
+        if (!leftType.IsNumeric || !rightType.IsNumeric) return;
+        RecordNumericConversion(leftExpr, leftType, result);
+        RecordNumericConversion(rightExpr, rightType, result);
+    }
+
+    private void RecordNumericConversion(Expression expression, VeyraType from, VeyraType to)
+    {
+        if (from.Equals(to) || !from.IsNumeric || !to.IsNumeric) return;
+        if (_model.Conversions.ContainsKey(expression)) return;
+        var conversion = ClassifyExpressionConversion(expression, from, to);
+        if (conversion is not null && !conversion.Value.IsIdentity)
+            _model.Conversions[expression] = conversion.Value;
+    }
+
+    private VeyraType CheckRangeExpression(RangeExpression range)
+    {
+        var startType = CheckExpression(range.Start, null);
+        var endType = CheckExpression(range.End, null);
+        if (startType is ErrorType || endType is ErrorType) return RangeType.Instance;
+        if (!startType.IsInteger)
+            Error("VEY3116", $"Range start must be an integer, not '{startType.DisplayName}'.", range.Start.Span);
+        if (!endType.IsInteger)
+            Error("VEY3117", $"Range end must be an integer, not '{endType.DisplayName}'.", range.End.Span);
+        return RangeType.Instance;
     }
 
     private VeyraType CheckEquality(BinaryExpression binary, VeyraType leftType, VeyraType rightType)
@@ -482,11 +554,12 @@ public sealed partial class SemanticAnalyzer
 
         if (leftType.IsNumeric && rightType.IsNumeric)
         {
-            if (!TryPromoteNumeric(leftType, rightType, out _))
+            if (!TryPromoteNumeric(leftType, rightType, out var equalityType))
             {
                 Error("VEY3080", $"Operator '{opText}' cannot be applied to operands of type '{leftType.DisplayName}' and '{rightType.DisplayName}'.", binary.OperatorSpan);
                 return ErrorType.Instance;
             }
+            RecordNumericBinaryConversions(binary.Left, leftType, binary.Right, rightType, equalityType);
             _model.Binaries[binary] = new ResolvedBinary { Kind = BinaryKind.Equality, ResultType = PrimitiveType.Bool, NegateResult = negate };
             return PrimitiveType.Bool;
         }

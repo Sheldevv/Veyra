@@ -40,6 +40,8 @@ public static class VeyraRuntime
                 return d.ToString("R", CultureInfo.InvariantCulture);
             case decimal m:
                 return m.ToString(CultureInfo.InvariantCulture);
+            case VeyraNumber n:
+                return n.ToString();
             case Enum e:
                 return e.ToString();
         }
@@ -131,17 +133,68 @@ public static class VeyraRuntime
         float f => f != 0,
         double d => d != 0,
         decimal m => m != 0,
+        VeyraNumber n => n != VeyraNumber.FromInt32(0),
         string s => s.Length > 0,
         _ => true,
     };
 
-    private static bool IsFloating(object value) => value is float or double or decimal;
+    /// <summary>Creates an allocation-free integer range for ranged for loops.</summary>
+    public static VeyraRange Range(long start, long end, long step = 1, bool inclusive = false) =>
+        VeyraRange.Create(start, end, step, inclusive);
+
+    private static bool IsFloating(object value) => value is float or double or decimal or VeyraNumber;
 
     private static bool IsIntegral(object value) => value is sbyte or byte or short or ushort or int or uint or long or ulong;
 
-    private static double ToDouble(object value) => Convert.ToDouble(value, CultureInfo.InvariantCulture);
+    private static double ToDouble(object value) => value is VeyraNumber number
+        ? number.ToDouble()
+        : Convert.ToDouble(value, CultureInfo.InvariantCulture);
 
-    private static long ToInt64(object value) => Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    private static long ToInt64(object value) => value is VeyraNumber number
+        ? number.ToInt64()
+        : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+
+    /// <summary>Explicit numeric conversion used by Veyra's decimal(...) call.</summary>
+    public static decimal ToDecimal(object? value) => value switch
+    {
+        VeyraNumber number => number.ToDecimal(),
+        decimal dec => dec,
+        _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+    };
+
+    /// <summary>Creates a tagged number from a dynamic runtime value.</summary>
+    public static VeyraNumber ToNumber(object? value) => value switch
+    {
+        VeyraNumber number => number,
+        int i => VeyraNumber.FromInt32(i),
+        uint u => VeyraNumber.FromUInt32(u),
+        long l => VeyraNumber.FromInt64(l),
+        ulong ul => VeyraNumber.FromUInt64(ul),
+        short s => VeyraNumber.FromInt64(s),
+        ushort us => VeyraNumber.FromInt64(us),
+        byte b => VeyraNumber.FromInt64(b),
+        sbyte sb => VeyraNumber.FromInt64(sb),
+        float f => VeyraNumber.FromSingle(f),
+        double d => VeyraNumber.FromDouble(d),
+        decimal m => VeyraNumber.FromDecimal(m),
+        _ => throw new VeyraError($"Cannot convert value of type '{value?.GetType().Name ?? "null"}' to 'number'."),
+    };
+
+    /// <summary>Exponentiation for number values (exact integer results where possible).</summary>
+    public static VeyraNumber Pow(VeyraNumber value, VeyraNumber exponent) => VeyraNumber.Pow(value, exponent);
+
+    /// <summary>Exponentiation for decimal values; the exponent must be an integer value.</summary>
+    public static decimal Pow(decimal value, decimal exponent)
+    {
+        if (decimal.Truncate(exponent) != exponent)
+            throw new VeyraError("Decimal exponentiation requires an integer exponent.");
+        if (exponent < long.MinValue || exponent > long.MaxValue)
+            throw new VeyraError("Decimal exponent is out of range.");
+        return VeyraNumber.Pow(VeyraNumber.FromDecimal(value), VeyraNumber.FromDecimal(exponent)).ToDecimal();
+    }
+
+    /// <summary>Exponentiation for binary floating-point values.</summary>
+    public static double Pow(double value, double exponent) => Math.Pow(value, exponent);
 
     private static VeyraError DynamicError(string message) => new(message);
 

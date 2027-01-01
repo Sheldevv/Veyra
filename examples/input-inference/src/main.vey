@@ -1,0 +1,17 @@
+using std
+using std.io
+
+fn main() {
+    // Contextual inference is used only when the target is a supported input primitive.
+    name: string = input("Name: ")
+    age: uint = input("Age: ")
+    price: decimal = input("Price: ")
+    enabled: bool = input("Enabled? ")
+    amount: number = input("Amount: ")
+
+    print(`Name: ${name}`)
+    print(`Age: ${age}`)
+    print(`Price: ${price}`)
+    print(`Enabled: ${enabled}`)
+    print(`Amount + 1: ${amount + 1}`)
+}

@@ -13,6 +13,22 @@ fn main() {
 `,
   },
   {
+    id: 'input',
+    label: 'Interactive input',
+    note: 'std.io.input() pauses the program and shows an input field below the output. The same source works unchanged with veyra run.',
+    code: `using std
+using std.io
+
+fn main() {
+    name = input("Name: ")
+    age = input<uint>("Age: ")
+
+    print(\`Hello, \${name}!\`)
+    print(\`You are \${age} years old.\`)
+}
+`,
+  },
+  {
     id: 'functions',
     label: 'Variables & functions',
     code: `import std
@@ -214,7 +230,7 @@ const engine = {
     });
     return this.starting;
   },
-  call(cmd, source, timeoutMs = 0) {
+  call(cmd, source, timeoutMs = 0, inputs = null) {
     this.ready = this.ready && !!this.worker;
     return this.start().then(() => new Promise((resolve, reject) => {
       const worker = this.worker;
@@ -230,7 +246,7 @@ const engine = {
         }, timeoutMs);
       }
       this.pending.set(id, { resolve, reject, timer });
-      worker.postMessage({ id, cmd, source });
+      worker.postMessage({ id, cmd, source, inputs });
     }));
   },
   terminate(reason) {
@@ -294,8 +310,15 @@ async function initPlayground() {
   const layoutBtn = document.getElementById('pg-layout');
   const splitRange = document.getElementById('pg-split');
   const workspace = document.getElementById('pg-workspace');
+  const inputForm = document.getElementById('pg-input-form');
+  const inputField = document.getElementById('pg-input-field');
+  const inputPrompt = document.getElementById('pg-input-prompt');
   let currentExample = EXAMPLES[0];
   let running = false;
+  let awaitingInput = false;
+  let pendingSource = '';
+  let pendingInputs = [];
+  let runStartedAt = 0;
   let lintTimer = null;
   let lintSequence = 0;
   let toastTimer = null;
@@ -337,6 +360,21 @@ async function initPlayground() {
     running = value;
     runBtn.disabled = value || engine.starting !== null || engine.bootError !== null;
     stopBtn.disabled = !value;
+  }
+  function hideInputRequest() {
+    awaitingInput = false;
+    if (inputForm) inputForm.hidden = true;
+    if (inputField) inputField.value = '';
+  }
+  function showInputRequest(prompt) {
+    awaitingInput = true;
+    if (inputPrompt) inputPrompt.textContent = prompt && prompt.trim() ? prompt : 'Input: ';
+    if (inputForm) inputForm.hidden = false;
+    if (inputField) {
+      inputField.value = '';
+      inputField.setAttribute('placeholder', 'Type your answer and press Enter');
+      inputField.focus();
+    }
   }
   function parseResult(raw) {
     try { return JSON.parse(raw); }
@@ -397,6 +435,7 @@ async function initPlayground() {
     editor.setValue(found.code);
     renderDiagnostics([]);
     outputEl.textContent = '';
+    hideInputRequest();
     timingEl.textContent = '';
     if (noteEl) { noteEl.textContent = found.note || ''; noteEl.hidden = !found.note; }
     history.replaceState(null, '', location.pathname);
@@ -437,22 +476,17 @@ async function initPlayground() {
     }
   }
 
-  async function runCode() {
-    if (running) return;
-    clearTimeout(lintTimer);
-    const source = editor.getValue();
-    syncShareUrl(true);
-    setRunning(true);
-    timingEl.textContent = '';
-    outputEl.textContent = '';
-    const loading = document.createElement('span');
-    loading.className = 'sys';
-    loading.textContent = 'Running Veyra program…\n';
-    outputEl.appendChild(loading);
-    const started = performance.now();
+  async function executeRun(source, inputs, started) {
     try {
-      const raw = await engine.call('run', source, 6500);
+      const raw = await engine.call('runWithInputs', source, 6500, inputs);
       const result = parseResult(raw);
+      if (result.inputRequested) {
+        renderOutput(result.output || '');
+        renderDiagnostics(result.diagnostics || []);
+        showInputRequest(result.prompt || '');
+        return;
+      }
+      hideInputRequest();
       const elapsed = Math.round(performance.now() - started);
       timingEl.textContent = `Run: ${elapsed} ms`;
       let text = result.output || '';
@@ -467,6 +501,7 @@ async function initPlayground() {
       editor.setFunctions(parseResult(await engine.call('compile', source, 20000)).functions || []);
       renderDiagnostics(result.diagnostics || []);
     } catch (error) {
+      hideInputRequest();
       const elapsed = Math.round(performance.now() - started);
       timingEl.textContent = `Run: ${elapsed} ms`;
       if (error.timeout) {
@@ -481,13 +516,44 @@ async function initPlayground() {
         setEngineStatus('error', 'Engine error');
       }
     } finally {
-      setRunning(false);
+      if (!awaitingInput) setRunning(false);
     }
+  }
+
+  async function runCode() {
+    if (running) return;
+    clearTimeout(lintTimer);
+    hideInputRequest();
+    const source = editor.getValue();
+    syncShareUrl(true);
+    setRunning(true);
+    timingEl.textContent = '';
+    outputEl.textContent = '';
+    pendingSource = source;
+    pendingInputs = [];
+    runStartedAt = performance.now();
+    const loading = document.createElement('span');
+    loading.className = 'sys';
+    loading.textContent = 'Running Veyra program…\n';
+    outputEl.appendChild(loading);
+    await executeRun(source, pendingInputs, runStartedAt);
+  }
+
+  if (inputForm) {
+    inputForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!awaitingInput) return;
+      const value = inputField ? inputField.value : '';
+      pendingInputs = pendingInputs.concat([value]);
+      hideInputRequest();
+      executeRun(pendingSource, pendingInputs, runStartedAt || performance.now());
+    });
   }
 
   runBtn.addEventListener('click', runCode);
   stopBtn.addEventListener('click', () => {
     if (!running) return;
+    hideInputRequest();
     engine.stop();
     setRunning(false);
   });
@@ -501,6 +567,7 @@ async function initPlayground() {
     editor.setValue(currentExample.code);
     renderDiagnostics([]);
     outputEl.textContent = '';
+    hideInputRequest();
     showToast('Editor reset');
     scheduleLint(0);
     editor.focus();
@@ -546,7 +613,7 @@ async function initPlayground() {
   setEngineStatus('busy', 'Loading Veyra engine (WebAssembly)…');
   try {
     await engine.start();
-    setEngineStatus('ready', 'Veyra engine ready · Veyra 1.2.0 WebAssembly');
+    setEngineStatus('ready', 'Veyra engine ready · Veyra 1.2.1 WebAssembly');
     setRunning(false);
     await runLint();
     if (!sharedCode) await runCode();

@@ -175,7 +175,7 @@ public static partial class VeyraPlayground
                     .Append("\",\"signature\":\"").Append(JsonEscape($"{function.Name}({parameters}) -> {function.ReturnType.DisplayName}"))
                     .Append("\"}");
             }
-            foreach (var name in new[] { "print", "toString", "parseInt", "parseFloat", "length" })
+            foreach (var name in new[] { "print", "toString", "parseInt", "parseFloat", "length", "input", "range" })
                 completions.Add(name);
         }
         return "{\"ok\":" + (result.Ok ? "true" : "false") + ",\"diagnostics\":" + result.DiagnosticsJson + ",\"functions\":[" + functions + "]}";
@@ -183,18 +183,41 @@ public static partial class VeyraPlayground
 
     /// <summary>Compiles and executes source with the real Veyra IR interpreter.</summary>
     [JSExport]
-    public static string run(string source)
+    public static string run(string source) => RunInternal(source, Array.Empty<string>());
+
+    /// <summary>Compiles and executes source with browser-supplied input lines; returns a pause request when more input is needed.</summary>
+    [JSExport]
+    public static string runWithInputs(string source, string inputsJson)
+    {
+        IReadOnlyList<string> inputs;
+        try
+        {
+            inputs = ParseStringArray(inputsJson);
+        }
+        catch (Exception)
+        {
+            return "{\"ok\":false,\"inputRequested\":false,\"output\":\"\",\"error\":\"Invalid Playground input payload.\",\"diagnostics\":[]}";
+        }
+        return RunInternal(source, inputs);
+    }
+
+    private static string RunInternal(string source, IReadOnlyList<string> inputs)
     {
         Compile(source);
         var compiled = _cachedProgram;
         if (!compiled.Ok || compiled.Module is null)
-            return "{\"ok\":false,\"output\":\"\",\"error\":\"The program has compiler errors.\",\"diagnostics\":" + compiled.DiagnosticsJson + "}";
+            return "{\"ok\":false,\"inputRequested\":false,\"output\":\"\",\"error\":\"The program has compiler errors.\",\"diagnostics\":" + compiled.DiagnosticsJson + "}";
         var output = new StringBuilder();
         string runtimeError = null;
+        InputRequestedException inputRequest = null;
         try
         {
-            var interpreter = new Interpreter(compiled.Module, compiled.Model, output);
+            var interpreter = new Interpreter(compiled.Module, compiled.Model, output, inputs);
             interpreter.Run();
+        }
+        catch (InputRequestedException request)
+        {
+            inputRequest = request;
         }
         catch (PlaygroundException error)
         {
@@ -204,9 +227,70 @@ public static partial class VeyraPlayground
         {
             runtimeError = error.Message;
         }
+        if (inputRequest is not null)
+        {
+            return "{\"ok\":true,\"inputRequested\":true,\"prompt\":\"" + JsonEscape(inputRequest.Prompt)
+                + "\",\"output\":\"" + JsonEscape(output.ToString())
+                + "\",\"error\":null,\"diagnostics\":" + compiled.DiagnosticsJson + "}";
+        }
         return "{\"ok\":" + (runtimeError is null ? "true" : "false")
+            + ",\"inputRequested\":false,\"prompt\":null"
             + ",\"output\":\"" + JsonEscape(output.ToString())
             + "\",\"error\":" + (runtimeError is null ? "null" : "\"" + JsonEscape(runtimeError) + "\"")
             + ",\"diagnostics\":" + compiled.DiagnosticsJson + "}";
+    }
+
+    private static IReadOnlyList<string> ParseStringArray(string json)
+    {
+        var values = new List<string>();
+        if (json is null) return values;
+        var i = 0;
+        while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+        if (i >= json.Length || json[i] != '[') throw new FormatException("Expected '['");
+        i++;
+        while (true)
+        {
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i < json.Length && json[i] == ']') break;
+            if (i >= json.Length || json[i] != '"') throw new FormatException("Expected string");
+            i++;
+            var sb = new StringBuilder();
+            while (i < json.Length && json[i] != '"')
+            {
+                var ch = json[i++];
+                if (ch != '\\')
+                {
+                    sb.Append(ch);
+                    continue;
+                }
+                if (i >= json.Length) throw new FormatException("Bad escape");
+                var escape = json[i++];
+                switch (escape)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 > json.Length) throw new FormatException("Bad unicode escape");
+                        sb.Append((char)Convert.ToInt32(json.Substring(i, 4), 16));
+                        i += 4;
+                        break;
+                    default: throw new FormatException("Bad escape");
+                }
+            }
+            if (i >= json.Length) throw new FormatException("Unterminated string");
+            i++;
+            values.Add(sb.ToString());
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i < json.Length && json[i] == ',') { i++; continue; }
+            if (i < json.Length && json[i] == ']') break;
+            throw new FormatException("Expected ',' or ']'");
+        }
+        return values;
     }
 }

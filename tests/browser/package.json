@@ -1,7 +1,7 @@
 {
   "name": "veyra-browser-tests",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "description": "Real Chromium tests for Veyra browser-wasm output and the official website/Playground.",
   "scripts": {

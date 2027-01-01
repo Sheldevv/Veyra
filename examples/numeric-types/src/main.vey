@@ -1,0 +1,22 @@
+using std
+
+fn main() {
+    price: decimal = 19.99
+    tax: decimal = 0.08
+    total: decimal = price * (1 + tax)
+
+    integer: number = 10
+    fraction: number = 3.14
+    unsigned: number = 255u
+    money: number = 1.25m
+
+    print("price: " + toString(price))
+    print("total: " + toString(total))
+    print("decimal(19) / decimal(4) = " + toString(decimal(19) / decimal(4)))
+    print("explicit suffix: " + toString(19.99m))
+    print("number integer: " + toString(integer))
+    print("number fraction: " + toString(fraction))
+    print("number unsigned: " + toString(unsigned))
+    print("number decimal: " + toString(money))
+    print("number power: " + toString(number(5) ** 3))
+}

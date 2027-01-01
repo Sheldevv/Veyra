@@ -267,6 +267,10 @@ public sealed partial class SemanticAnalyzer
                 resolved.Kind = IterationKind.String;
                 resolved.ElementType = PrimitiveType.Char;
                 break;
+            case RangeType:
+                resolved.Kind = IterationKind.Range;
+                resolved.ElementType = PrimitiveType.Long;
+                break;
             case PrimitiveType { Kind: TypeKind.Dynamic }:
                 resolved.Kind = IterationKind.Dynamic;
                 resolved.ElementType = PrimitiveType.Dynamic;

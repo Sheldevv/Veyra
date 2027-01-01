@@ -1,0 +1,15 @@
+[project]
+name = "NumericTypes"
+version = "0.1.0"
+entry = "src/main.vey"
+
+[language]
+profile = "Default"
+
+[build]
+target = "executable"
+configuration = "Debug"
+sources = ["src"]
+
+[dotnet]
+target_framework = "net10.0"

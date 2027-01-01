@@ -2,6 +2,27 @@ import { codeBlock, escapeHtml } from '../highlight.mjs';
 
 export const blogPosts = [
   {
+    slug: 'v1-2-1',
+    kind: 'Release announcement',
+    date: '2027-01-01',
+    author: 'Veyra maintainers',
+    readingTime: '4 min read',
+    title: 'Veyra 1.2.1: decimals, numbers, ranges, ** and real input',
+    summary: 'Veyra 1.2.1 expands everyday expressiveness with System.Decimal decimals, a tagged number type, native ranged for loops, exponentiation, variadic functions and cross-platform std.io.input() in desktop apps and the browser Playground.',
+    html: `
+<p>Veyra 1.2.1 is available now. It is a backwards-compatible feature release: existing 1.2.0 projects build without source changes.</p>
+<h2>New numeric types</h2>
+<p><code>decimal</code> is backed by .NET <code>System.Decimal</code>, preserving decimal scale for money-style arithmetic such as <code>19.99 * (1 + 0.08)</code>. It is a finite-precision type (about 28-29 significant digits), not an arbitrary-precision number. <code>number</code> is a real tagged numeric representation in <code>Veyra.Runtime</code>, accepting integers, floating-point values and decimals, with documented promotion rules and explicit conversions.</p>
+<h2>Ranges and exponentiation</h2>
+<p>Native ranged loops support <code>0..10</code>, <code>0...10</code>, <code>0..=10</code>, <code>0 until 10</code> and <code>range(start, end, step)</code> with exclusive ends by default. Ranges allocate no collection, handle negative and descending steps, reject a zero step, and stop safely at integer limits. The <code>**</code> operator is right-associative and binds tighter than multiplication and division, so <code>2 ** 3 ** 2</code> is <code>512</code>; unary minus binds lower, so <code>-2 ** 2</code> is <code>-4</code>. Integer, decimal, double and number operands keep their own semantics.</p>
+<h2>Variadic functions</h2>
+<p>Functions and methods accept zero or more typed trailing arguments with <code>...values: T</code> or the C#-style <code>params values: T[]</code>. Existing lists pass directly; ordinary calls pack into a typed <code>VeyraList</code>. Fixed overloads are preferred on a tie, and ambiguous variadic overloads report <code>VEY3119</code>.</p>
+<h2>Real input on desktop and in the browser</h2>
+<p><code>std.io.input()</code> supports <code>input(message)</code> returning <code>string</code>, <code>input&lt;T&gt;(message)</code>, <code>input(message, T)</code> and reliable contextual inference such as <code>age: uint = input("Age: ")</code>. Both typed forms share the same parsing and validation implementation. In the Playground, the program pauses, the page shows an input field with the program's prompt, and the submitted value is fed back to the interpreter. The browser bridge replays the run from the start for each submission, which is safe for the console-only Playground but means external side effects would repeat; desktop builds read stdin normally. Filesystem APIs in <code>std.io</code> remain desktop-only.</p>
+<h2>Upgrade</h2>
+<p>Download Veyra 1.2.1, update the VS Code extension to <code>veyra-language-1.2.1.vsix</code>, and run <code>veyra restore</code> and <code>veyra build</code>. Read the <a href="/docs/migration.html">migration guide</a> and the complete <a href="https://github.com/Sheldevv/Veyra/blob/main/docs/releases/v1.2.1.md">release notes</a>.</p>`,
+  },
+  {
     slug: 'v1-2-0',
     kind: 'Release announcement',
     date: '2027-01-01',

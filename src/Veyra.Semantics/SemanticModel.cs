@@ -45,6 +45,8 @@ public enum ConversionKind
     BoolToExternal,
     /// <summary>External type converted to <c>bool</c> through its <c>operator true</c>.</summary>
     BooleanTrueOperator,
+    /// <summary>A <c>number</c> operand converted to <c>double</c> for a mixed operation.</summary>
+    NumberToDouble,
 }
 
 /// <summary>An implicit conversion applied to an expression by generated code.</summary>
@@ -67,6 +69,9 @@ public enum CallKind
     ExternalStatic,
     ExternalInstance,
     DelegateInvoke,
+    StdInput,
+    Range,
+    NumericConversion,
 }
 
 public enum CollectionMethodKind
@@ -93,6 +98,12 @@ public sealed class ResolvedCall
     public bool IsSuperCall { get; set; }
     public bool ImplicitSelf { get; set; }
     public VeyraType? ReceiverType { get; set; }
+    /// <summary>Target type of a typed <c>std.io.input</c> call.</summary>
+    public VeyraType? InputType { get; set; }
+    public bool IsVariadicCall { get; set; }
+    public int VariadicArgumentStart { get; set; }
+    public VeyraType? VariadicElementType { get; set; }
+    public bool VariadicPassesList { get; set; }
 }
 
 public enum MemberKind
@@ -154,6 +165,7 @@ public enum IterationKind
     Set,
     DictKeys,
     String,
+    Range,
     Dynamic,
 }
 

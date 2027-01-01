@@ -159,6 +159,10 @@ public sealed class Parameter : SyntaxNode
     public string Name { get; }
     public SourceSpan NameSpan { get; }
     public TypeNode? Type { get; set; }
+    /// <summary>True for <c>...name: T</c> and <c>params name: T[]</c> parameters.</summary>
+    public bool IsVariadic { get; set; }
+    /// <summary>True when the variadic parameter uses the <c>params</c> keyword form.</summary>
+    public bool VariadicUsesParams { get; set; }
 
     public Parameter(string name, SourceSpan nameSpan, TypeNode? type, SourceSpan span) : base(span)
     {
@@ -477,6 +481,7 @@ public enum LiteralKind
 {
     Int,
     Float,
+    Decimal,
     String,
     Bool,
     Char,
@@ -568,6 +573,7 @@ public enum BinaryOperator
     GreaterOrEqual,
     And,
     Or,
+    Power,
     BitAnd,
     BitOr,
     Xor,
@@ -592,6 +598,23 @@ public sealed class BinaryExpression : Expression
     }
 }
 
+/// <summary>A range expression such as <c>0..10</c>, <c>0...10</c>, <c>0..=10</c> or <c>0 until 10</c>.</summary>
+public sealed class RangeExpression : Expression
+{
+    public Expression Start { get; }
+    public Expression End { get; }
+    public bool Inclusive { get; }
+    public string OperatorText { get; }
+
+    public RangeExpression(Expression start, Expression end, bool inclusive, string operatorText, SourceSpan span) : base(span)
+    {
+        Start = start;
+        End = end;
+        Inclusive = inclusive;
+        OperatorText = operatorText;
+    }
+}
+
 public enum AssignmentOperator
 {
     Assign,
@@ -600,6 +623,7 @@ public enum AssignmentOperator
     MultiplyAssign,
     DivideAssign,
     ModuloAssign,
+    PowerAssign,
     BitAndAssign,
     BitOrAssign,
     XorAssign,
@@ -641,6 +665,7 @@ public sealed class CallExpression : Expression
 {
     public Expression Callee { get; }
     public List<Expression> Arguments { get; } = new();
+    public List<TypeNode> TypeArguments { get; } = new();
     public CallExpression(Expression callee, SourceSpan span) : base(span) => Callee = callee;
 }
 

@@ -319,6 +319,7 @@ public sealed class Lexer
             var digitsStart = _pos;
             while (_pos < _text.Length && (IsHexDigit(_text[_pos]) || _text[_pos] == '_')) Advance();
             var digits = _text[digitsStart.._pos].Replace("_", "");
+            var radixSuffix = ReadNumericSuffix();
             var span = new SourceSpan(_source.FilePath, start, _pos - start, line, col);
             if (digits.Length == 0)
             {
@@ -326,6 +327,8 @@ public sealed class Lexer
                 Emit(TokenKind.Number, _text[start.._pos], span, 0L);
                 return;
             }
+            if (radixSuffix.Length > 0 && radixSuffix is not ("u" or "l" or "ul" or "lu"))
+                Report("VEY1012", $"Numeric suffix '{radixSuffix}' is not valid for an integer literal.", span);
             try
             {
                 var radix = marker switch { 'x' => 16, 'b' => 2, _ => 8 };
@@ -375,10 +378,28 @@ public sealed class Lexer
             }
         }
 
+        var suffix = ReadNumericSuffix();
         var raw = _text[start.._pos];
+        var bodyEnd = _pos - suffix.Length;
+        var rawBody = _text[start..bodyEnd];
         var numberSpan = new SourceSpan(_source.FilePath, start, _pos - start, line, col);
-        var clean = raw.Replace("_", "");
-        if (isFloat)
+        var clean = rawBody.Replace("_", "");
+        if (suffix.Length > 0 && suffix is not ("u" or "l" or "ul" or "lu" or "f" or "d" or "m"))
+        {
+            Report("VEY1012", $"Unknown numeric suffix '{suffix}'.", numberSpan);
+            suffix = "";
+        }
+        if (suffix == "m")
+        {
+            if (decimal.TryParse(clean, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m))
+                value = m;
+            else
+            {
+                Report("VEY1010", $"Invalid decimal literal '{raw}'.", numberSpan);
+                value = 0m;
+            }
+        }
+        else if (isFloat || suffix is "f" or "d")
         {
             if (double.TryParse(clean, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d))
                 value = d;
@@ -400,6 +421,13 @@ public sealed class Lexer
         }
 
         Emit(TokenKind.Number, raw, numberSpan, value);
+    }
+
+    private string ReadNumericSuffix()
+    {
+        var suffixStart = _pos;
+        while (_pos < _text.Length && char.IsLetter(_text[_pos])) Advance();
+        return _text[suffixStart.._pos].ToLowerInvariant();
     }
 
     private void LexString()
@@ -721,7 +749,12 @@ public sealed class Lexer
             case '@': kind = TokenKind.At; break;
             case ':': kind = TokenKind.Colon; break;
             case '~': kind = TokenKind.Tilde; break;
-            case '.': kind = next == '.' ? TokenKind.DotDot : TokenKind.Dot; length = next == '.' ? 2 : 1; break;
+            case '.':
+                if (next == '.' && next2 == '=') { kind = TokenKind.DotDotEquals; length = 3; }
+                else if (next == '.' && next2 == '.') { kind = TokenKind.Ellipsis; length = 3; }
+                else if (next == '.') { kind = TokenKind.DotDot; length = 2; }
+                else { kind = TokenKind.Dot; }
+                break;
             case '?': kind = next == '?' ? TokenKind.QuestionQuestion : TokenKind.Question; length = next == '?' ? 2 : 1; break;
             case '+':
                 if (next == '+') { kind = TokenKind.PlusPlus; length = 2; }
@@ -735,7 +768,8 @@ public sealed class Lexer
                 else kind = TokenKind.Minus;
                 break;
             case '*':
-                if (next == '=') { kind = TokenKind.StarEquals; length = 2; }
+                if (next == '*') { kind = next2 == '=' ? TokenKind.PowerEquals : TokenKind.Power; length = next2 == '=' ? 3 : 2; }
+                else if (next == '=') { kind = TokenKind.StarEquals; length = 2; }
                 else kind = TokenKind.Star;
                 break;
             case '/':

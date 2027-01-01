@@ -16,7 +16,7 @@ page.on('pageerror', error => pageErrors.push(error.message));
 page.on('console', message => { if (message.type() === 'error' && !/favicon/.test(message.text())) pageErrors.push('console: ' + message.text()); });
 
 // --- Static pages, links and responsive layout
-const pages = ['/', '/learn.html', '/docs.html', '/docs/language.html', '/docs/browser-wasm.html', '/docs/javascript-interop.html', '/docs/playground.html', '/downloads.html', '/showcase.html', '/packages.html', '/blog.html', '/blog/v1-2-0.html', '/playground.html'];
+const pages = ['/', '/learn.html', '/docs.html', '/docs/language.html', '/docs/types.html', '/docs/functions.html', '/docs/standard-library.html', '/docs/browser-wasm.html', '/docs/javascript-interop.html', '/docs/playground.html', '/downloads.html', '/showcase.html', '/packages.html', '/blog.html', '/blog/v1-2-0.html', '/blog/v1-2-1.html', '/playground.html'];
 for (const path of pages) {
   const response = await page.goto(base + path, { waitUntil: 'domcontentloaded' });
   const h1 = await page.locator('h1').first().textContent();
@@ -63,10 +63,10 @@ check('Docs topic filter narrows the index', totalCards >= 20 && visibleCards > 
 
 // --- Downloads / showcase honesty
 const downloads = await page.request.get(base + '/downloads.html').then(r => r.text());
-check('Downloads link to real v1.2.0 GitHub assets', downloads.includes('/releases/download/v1.2.0/veyra-1.2.0-linux-x64.tar.gz') && downloads.includes('veyra-language-1.2.0.vsix'));
+check('Downloads link to real v1.2.1 GitHub assets', downloads.includes('/releases/download/v1.2.1/veyra-1.2.1-linux-x64.tar.gz') && downloads.includes('veyra-language-1.2.1.vsix'));
 check('Downloads label the Zed extension as not yet in the registry', downloads.includes('Source available, registry release not yet published'));
 const showcase = await page.request.get(base + '/showcase.html').then(r => r.text());
-check('Showcase links only to repository sources', showcase.includes('examples/hello/src/main.vey') && showcase.includes('examples/browser-greeter/src/main.vey'));
+check('Showcase links only to repository sources', showcase.includes('examples/hello/src/main.vey') && showcase.includes('examples/browser-greeter/src/main.vey') && showcase.includes('examples/bbp-pi/src/main.vey') && showcase.includes('examples/variadics/src/main.vey') && showcase.includes('examples/interactive-input/src/main.vey'));
 
 // --- Playground
 await page.goto(base + '/playground.html', { waitUntil: 'domcontentloaded' });
@@ -89,6 +89,48 @@ async function runAndWait(previousOutput = '') {
   }, previousOutput, { timeout: 15000 });
   return page.locator('#pg-output').textContent();
 }
+
+// Real interactive browser input: pause, prompt, repeated requests, resume and completion.
+const inputProgram = 'using std\nusing std.io\n\nfn main() {\n    name = input("Name: ")\n    age = input<uint>("Age: ")\n    print(`Hello, ${name}!`)\n    print(`You are ${age} years old.`)\n}\n';
+await setCode(inputProgram);
+await page.waitForTimeout(600);
+await page.click('#pg-run');
+await page.waitForFunction(() => {
+  const form = document.getElementById('pg-input-form');
+  const prompt = document.getElementById('pg-input-prompt');
+  return form && !form.hidden && prompt && prompt.textContent.includes('Name: ');
+}, null, { timeout: 15000 });
+const firstPromptOutput = await page.locator('#pg-output').textContent();
+check('Playground input pauses execution and shows the first prompt', firstPromptOutput.includes('Name: ') && !firstPromptOutput.includes('Hello, Ada!'), firstPromptOutput);
+await page.fill('#pg-input-field', 'Ada');
+await page.click('#pg-input-submit');
+await page.waitForFunction(() => {
+  const form = document.getElementById('pg-input-form');
+  const prompt = document.getElementById('pg-input-prompt');
+  return form && !form.hidden && prompt && prompt.textContent.includes('Age: ');
+}, null, { timeout: 15000 });
+const secondPromptOutput = await page.locator('#pg-output').textContent();
+check('Repeated input request pauses again with the second prompt', secondPromptOutput.includes('Name: Ada') && secondPromptOutput.includes('Age: ') && !secondPromptOutput.includes('Hello, Ada!'), secondPromptOutput);
+await page.fill('#pg-input-field', '37');
+await page.click('#pg-input-submit');
+await page.waitForFunction(() => (document.getElementById('pg-output')?.textContent || '').includes('Program finished'), null, { timeout: 15000 });
+const finalInputOutput = await page.locator('#pg-output').textContent();
+check('Playground resumes from input and finishes with a complete transcript', finalInputOutput.includes('Name: Ada') && finalInputOutput.includes('Age: 37') && finalInputOutput.includes('Hello, Ada!') && finalInputOutput.includes('You are 37 years old.') && finalInputOutput.includes('Program finished'), finalInputOutput);
+check('Input form hides after execution completes', await page.evaluate(() => document.getElementById('pg-input-form')?.hidden === true));
+
+// Invalid browser input reports an error instead of a silent default.
+await setCode('using std.io\nfn main() {\n    age: uint = input("Age: ")\n    print(age)\n}\n');
+await page.waitForTimeout(600);
+await page.click('#pg-run');
+await page.waitForFunction(() => {
+  const form = document.getElementById('pg-input-form');
+  return form && !form.hidden;
+}, null, { timeout: 15000 });
+await page.fill('#pg-input-field', 'abc');
+await page.click('#pg-input-submit');
+await page.waitForFunction(() => (document.getElementById('pg-output')?.textContent || '').includes('[error]'), null, { timeout: 15000 });
+const invalidInputOutput = await page.locator('#pg-output').textContent();
+check('Playground reports invalid typed input as an error', invalidInputOutput.includes('Invalid uint value') && !invalidInputOutput.includes('Program finished'), invalidInputOutput);
 
 const examples = [
   ['hello', ['Hello, Veyra!']],

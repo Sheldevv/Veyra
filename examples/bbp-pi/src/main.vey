@@ -1,0 +1,45 @@
+using std
+
+// Bailey-Borwein-Plouffe (BBP) formula for Pi.
+// The number of loop iterations is not the number of accurate double digits:
+// IEEE-754 double has about 15-17 significant decimal digits. Asking for 50
+// iterations still gives only double precision, not 50 accurate decimal digits.
+fn CalcPi(digits: uint) -> double {
+    pi: double = 0.0
+
+    for (k in 0..digits) {
+        pi += (1.0 / (16.0 ** k)) * (
+            (4.0 / (8 * k + 1)) -
+            (2.0 / (8 * k + 4)) -
+            (1.0 / (8 * k + 5)) -
+            (1.0 / (8 * k + 6))
+        )
+    }
+
+    return pi
+}
+
+// Decimal-oriented BBP using System.Decimal arithmetic. .NET Decimal is a
+// finite-precision type (about 28-29 significant digits), not arbitrary precision.
+fn CalcPiDecimal(terms: uint) -> decimal {
+    pi: decimal = 0
+
+    for (k in 0..terms) {
+        term: decimal = (decimal(1) / (decimal(16) ** k)) * (
+            (decimal(4) / (decimal(8) * decimal(k) + decimal(1))) -
+            (decimal(2) / (decimal(8) * decimal(k) + decimal(4))) -
+            (decimal(1) / (decimal(8) * decimal(k) + decimal(5))) -
+            (decimal(1) / (decimal(8) * decimal(k) + decimal(6)))
+        )
+        pi += term
+    }
+
+    return pi
+}
+
+fn main() {
+    print("double BBP (50 iterations): " + toString(CalcPi(50)))
+    print("decimal BBP (20 terms): " + toString(CalcPiDecimal(20)))
+    print("Note: 50 iterations do not give 50 accurate double digits.")
+    print("System.Decimal has finite precision and is not arbitrary precision.")
+}

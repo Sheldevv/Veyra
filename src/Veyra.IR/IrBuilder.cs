@@ -195,7 +195,7 @@ public sealed class IrBuilder
             OwnerTypeName = ownerTypeName,
         };
         foreach (var parameter in fn.Parameters)
-            ir.Parameters.Add(new IrParameter { Name = parameter.Name, Type = parameter.Type });
+            ir.Parameters.Add(new IrParameter { Name = parameter.Name, Type = parameter.Type, IsVariadic = parameter.IsVariadic });
 
         _model.HoistedLocals.TryGetValue(fn, out var hoisted);
         if (hoisted is not null)
@@ -391,6 +391,8 @@ public sealed class IrBuilder
         node.Type = _model.TypeOf(expression);
         if (_model.Conversions.TryGetValue(expression, out var conversion) && !conversion.IsIdentity)
         {
+            if (conversion.Kind == ConversionKind.LiteralNumeric && conversion.TargetType?.Kind == TypeKind.Decimal && TryGetDecimalLiteral(expression, out var decimalLiteral))
+                return new IrLiteral { Kind = LiteralKind.Decimal, Value = decimalLiteral, Type = PrimitiveType.Decimal };
             return new IrConvert
             {
                 Kind = conversion.Kind,
@@ -399,6 +401,30 @@ public sealed class IrBuilder
             };
         }
         return node;
+    }
+
+    private static bool TryGetDecimalLiteral(Expression expression, out decimal value)
+    {
+        value = 0m;
+        switch (expression)
+        {
+            case LiteralExpression { Kind: LiteralKind.Decimal } lit when lit.Value is decimal d:
+                value = d;
+                return true;
+            case LiteralExpression { Kind: LiteralKind.Int } lit when lit.Value is long l:
+                value = l;
+                return true;
+            case LiteralExpression { Kind: LiteralKind.Float } lit when lit.RawText is { Length: > 0 } raw:
+                return decimal.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+            case UnaryExpression { Operator: UnaryOperator.Negate } unary when TryGetDecimalLiteral(unary.Operand, out var inner):
+                value = -inner;
+                return true;
+            case UnaryExpression { Operator: UnaryOperator.Plus } unary when TryGetDecimalLiteral(unary.Operand, out var positive):
+                value = positive;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private IrExpression LowerTarget(Expression expression)
@@ -443,6 +469,13 @@ public sealed class IrBuilder
                 return LowerUnary(unary);
             case BinaryExpression binary:
                 return LowerBinary(binary);
+            case RangeExpression range:
+            {
+                var rangeCall = new IrCall { Kind = CallKind.Range, RangeInclusive = range.Inclusive };
+                rangeCall.Arguments.Add(LowerExpression(range.Start));
+                rangeCall.Arguments.Add(LowerExpression(range.End));
+                return rangeCall;
+            }
             case AssignmentExpression assignment:
                 return LowerAssignment(assignment);
             case ConditionalExpression conditional:
@@ -683,6 +716,11 @@ public sealed class IrBuilder
             CollectionMethod = info.CollectionMethod,
             ConstructedType = info.ConstructedType,
             IsSuper = info.IsSuperCall,
+            InputType = info.InputType,
+            IsVariadic = info.IsVariadicCall,
+            VariadicArgumentStart = info.VariadicArgumentStart,
+            VariadicElementType = info.VariadicElementType,
+            VariadicPassesList = info.VariadicPassesList,
         };
 
         switch (info.Kind)
@@ -711,7 +749,14 @@ public sealed class IrBuilder
                 break;
         }
 
-        foreach (var argument in call.Arguments) node.Arguments.Add(LowerExpression(argument));
+        if (info.Kind == CallKind.StdInput)
+        {
+            if (call.Arguments.Count > 0) node.Arguments.Add(LowerExpression(call.Arguments[0]));
+        }
+        else
+        {
+            foreach (var argument in call.Arguments) node.Arguments.Add(LowerExpression(argument));
+        }
         AppendStructFieldDefaults(node, info, call.Arguments.Count);
         return node;
     }

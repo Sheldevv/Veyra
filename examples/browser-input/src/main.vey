@@ -1,0 +1,12 @@
+using std
+using std.io
+
+// The same source runs with `veyra run` on the desktop and in the browser Playground.
+// In the Playground, each input() pauses execution and shows an input field in the page.
+fn main() {
+    name = input("Name: ")
+    age = input("Age: ", uint)
+
+    print(`Hello, ${name}!`)
+    print(`You are ${age} years old.`)
+}

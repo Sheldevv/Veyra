@@ -2,7 +2,7 @@
   "name": "veyra-language",
   "displayName": "Veyra Language",
   "description": "Language support for the Veyra programming language: syntax highlighting, snippets, live diagnostics, completion, hover, navigation, rename, signature help, formatting and semantic tokens.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "publisher": "veyra",
   "engines": {
     "vscode": "^1.85.0"

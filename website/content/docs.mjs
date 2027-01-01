@@ -36,12 +36,12 @@ fn main() {
 <h2>Statements</h2>
 <ul>
   <li>Variable declarations and assignments, including compound assignments <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>%=</code>, and <code>++</code>/<code>--</code>.</li>
-  <li><code>if</code>, <code>else if</code>, <code>else</code>; <code>while</code>; <code>loop</code>; C-style <code>for (init; condition; step)</code>; <code>for (name in iterable)</code>; <code>switch</code>; <code>match</code>.</li>
+  <li><code>if</code>, <code>else if</code>, <code>else</code>; <code>while</code>; <code>loop</code>; C-style <code>for (init; condition; step)</code>; <code>for (name in iterable)</code> (including native ranges); <code>switch</code>; <code>match</code>.</li>
   <li><code>break</code>, <code>continue</code>, <code>return</code>, <code>throw</code>, <code>try</code>/<code>catch</code>/<code>finally</code>.</li>
   <li>Expression statements such as function and method calls.</li>
 </ul>
 <h2>Expressions</h2>
-<p>Supported operators include arithmetic, comparison, logical <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>, bitwise operators, null coalescing and ternary <code>condition ? a : b</code>. String templates use backticks with <code>\${expression}</code> interpolation. Lambdas use <code>(x) =&gt; expression</code> or <code>(a, b) =&gt; { ... }</code>.</p>
+<p>Supported operators include arithmetic, comparison, logical <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>, bitwise operators, null coalescing, ternary <code>condition ? a : b</code> and exponentiation <code>**</code>. Exponentiation binds more tightly than <code>*</code> and <code>/</code>, is right-associative (<code>2 ** 3 ** 2</code> is <code>512</code>), and unary minus binds lower than <code>**</code> (<code>-2 ** 2</code> is <code>-4</code>; use <code>(-2) ** 2</code> for <code>4</code>). String templates use backticks with <code>\${expression}</code> interpolation. Lambdas use <code>(x) =&gt; expression</code> or <code>(a, b) =&gt; { ... }</code>.</p>
 ${cb(`import std
 
 fn main() {
@@ -51,6 +51,14 @@ fn main() {
     print(toString(doubled))
     label = 5 > 3 ? "bigger" : "smaller"
     print(label)
+}`)}
+<h2>Ranged for loops</h2>
+<p>Ranges work directly in <code>for (name in ...)</code>: <code>0..10</code> and <code>0...10</code> are exclusive (0 through 9), <code>0..=10</code> is inclusive (0 through 10), and <code>0 until 10</code> is exclusive. <code>range(stop)</code> iterates <code>0..stop</code>, <code>range(start, end)</code> uses step 1, and <code>range(start, end, step)</code> accepts negative or positive steps. The end is always exclusive by default. A zero step is rejected, descending and empty ranges work naturally, and iteration is allocation-free. The loop variable is a 64-bit signed integer; ranges stop safely at integer limits instead of overflowing or looping forever.</p>
+${cb(`using std
+
+fn main() {
+    for (i in 0..=3) { print(i) }
+    for (i in range(10, 0, -2)) { print(i) }
 }`)}
 <h2>Formatting</h2>
 <p><code>veyra format</code> reformats files with the active profile. <code>veyra format --check</code> fails with <code>VEY5132</code> if any file would change, which makes it suitable for CI.</p>`,
@@ -66,7 +74,10 @@ fn main() {
 <table class="doc-table"><thead><tr><th>Type</th><th>Description</th></tr></thead><tbody>
 <tr><td><code>int</code></td><td>32-bit signed integer (C# <code>int</code>).</td></tr>
 <tr><td><code>long</code></td><td>64-bit signed integer (C# <code>long</code>).</td></tr>
-<tr><td><code>float</code>, <code>double</code></td><td>Floating-point numbers; <code>double</code> is the default for decimal literals.</td></tr>
+<tr><td><code>float</code>, <code>double</code></td><td>Floating-point numbers; <code>double</code> is the default for floating literals.</td></tr>
+<tr><td><code>decimal</code></td><td>Backed by .NET <code>System.Decimal</code> (about 28-29 significant digits, finite precision). Literals include <code>19.99</code>, <code>19.99m</code> and negative values; arithmetic, comparisons and decimal/integral conversions preserve decimal scale.</td></tr>
+<tr><td><code>number</code></td><td>Tagged general numeric value (integer, unsigned integer, double or decimal) from <code>Veyra.Runtime.VeyraNumber</code>. Accepts all supported numeric values and supports arithmetic, comparisons, parameters, returns, collections and overloads.</td></tr>
+<tr><td><code>range</code></td><td>Native integer range value produced by range expressions and <code>range(...)</code>; iterated without allocating a collection.</td></tr>
 <tr><td><code>bool</code></td><td><code>true</code> or <code>false</code>.</td></tr>
 <tr><td><code>char</code></td><td>Single character in single quotes.</td></tr>
 <tr><td><code>string</code></td><td>Immutable UTF-16 text in double or single quotes, or a backtick template string.</td></tr>
@@ -74,6 +85,13 @@ fn main() {
 <tr><td><code>dynamic</code></td><td>Resolved at runtime; useful for JSON and loosely typed interop.</td></tr>
 <tr><td><code>object</code></td><td>Any .NET value.</td></tr>
 </tbody></table>
+<h2>Decimal and number promotion</h2>
+<ul>
+  <li><code>decimal</code> with integers or decimals stays <code>decimal</code>. Mixing <code>decimal</code> with <code>double</code>/<code>float</code> requires an explicit conversion and reports a diagnostic otherwise.</li>
+  <li><code>number</code> with integers, unsigned values or decimals stays <code>number</code> (the runtime tagged value keeps the operand kinds). <code>number</code> with <code>float</code>/<code>double</code> produces <code>double</code>. All numeric types convert implicitly to <code>number</code>; <code>number</code> widens implicitly to <code>double</code>.</li>
+  <li>Use <code>decimal(x)</code>, <code>number(x)</code>, <code>double(x)</code>, <code>int(x)</code> and similar explicit conversions when narrowing or changing representation. .NET Decimal is a finite-precision type, not arbitrary precision.</li>
+  <li><code>**</code> preserves the operand family: integral powers compute exactly in <code>number</code> where possible, decimal powers stay <code>decimal</code>, and floating-point powers use <code>double</code>.</li>
+</ul>
 <h2>Collection types</h2>
 <ul>
   <li><code>T[]</code> is a growable list (<code>VeyraList&lt;T&gt;</code>) with methods such as <code>add</code>, <code>map</code>, <code>filter</code> and <code>reduce</code>.</li>
@@ -145,6 +163,20 @@ fn max3(a: int, b: int, c: int) -> int {
 fn main() {
     print(toString(add(2, 3)))
     print(toString(max3(4, 9, 7)))
+}`)}
+<h2>Variadic parameters</h2>
+<p>A function or method can accept zero or more typed trailing arguments. The canonical syntax is <code>...values: T</code>; the C#-inspired <code>params values: T[]</code> form behaves the same. Variadic parameters must be last and only one is allowed. Ordinary parameters come first, and calls may pass zero arguments, individual values, or an existing compatible <code>T[]</code> list directly. A fixed overload is preferred when its signature matches; ambiguous variadic overloads report <code>VEY3119</code>.</p>
+${cb(`using std
+
+fn Sum(...values: decimal) -> decimal {
+    result: decimal = 0
+    for (value in values) { result += value }
+    return result
+}
+
+fn main() {
+    print(Sum())
+    print(Sum(1.5, 2.5, 3))
 }`)}
 <h2>Visibility and static functions</h2>
 <p>Declarations can be marked <code>public</code> or <code>private</code> (file-local default is private to the assembly). Modifiers are parsed at the top level and inside classes. <code>static</code> is allowed on class members and does not require <code>self</code>.</p>
@@ -363,8 +395,22 @@ fn main() {
 <h2>std.collections</h2>
 <p><code>range(start, count)</code>, <code>sort</code>, <code>reverse</code>, <code>distinct</code>, <code>concat</code>, <code>union</code>, <code>intersect</code>, <code>except</code>, <code>keys</code>, <code>values</code>, <code>hasKey</code>, <code>getOrDefault</code>, <code>count</code>, plus stack and queue helpers (<code>stack</code>, <code>stackPush</code>, <code>stackPop</code>, <code>stackPeek</code>, <code>stackCount</code>, <code>stackIsEmpty</code>; <code>queue</code>, <code>queueEnqueue</code>, <code>queueDequeue</code>, <code>queuePeek</code>, <code>queueCount</code>, <code>queueIsEmpty</code>).</p>
 <h2>std.io</h2>
-<p>File and directory operations: <code>readText</code>, <code>writeText</code>, <code>appendText</code>, <code>readLines</code>, <code>writeLines</code>, <code>appendLines</code>, <code>readBytes</code>, <code>writeBytes</code>, <code>appendBytes</code>, <code>exists</code>, <code>isFile</code>, <code>isDirectory</code>, <code>createDirectory</code>, <code>deleteFile</code>, <code>deleteDirectory</code>, <code>listDirectory</code>, <code>listFiles</code>, <code>copyFile</code>, <code>moveFile</code>, <code>copyDirectory</code>, <code>moveDirectory</code>, path helpers (<code>getFileName</code>, <code>getDirectoryName</code>, <code>getExtension</code>, <code>getFileNameWithoutExtension</code>, <code>getFullPath</code>, <code>combine</code>) and streams (<code>openRead</code>, <code>openWrite</code>, <code>openAppend</code>, <code>copyStream</code>).</p>
-<div class="callout warn"><strong>Desktop only.</strong> <code>std.io</code> needs a real filesystem. It is unavailable in browser-wasm and the Playground.</div>
+<p><code>using std.io</code> provides typed console input plus file and directory operations. <code>input(message)</code> reads a full line and returns <code>string</code>. <code>input&lt;T&gt;(message)</code> and <code>input(message, T)</code> are equivalent typed forms sharing one parser and validator; supported targets are <code>int</code>, <code>uint</code>, <code>byte</code>, <code>sbyte</code>, <code>short</code>, <code>ushort</code>, <code>long</code>, <code>ulong</code>, <code>float</code>, <code>double</code>, <code>decimal</code>, <code>number</code>, <code>bool</code>, <code>string</code> and <code>char</code>. Unsupported type tokens are rejected at compile time.</p>
+${cb(`using std
+using std.io
+
+fn main() {
+    name = input("Name: ")
+    age = input<uint>("Age: ")
+    price = input("Price: ", decimal)
+    enabled: bool = input("Enabled? ")
+    print(\`\${name}: \${age}, \${price}, \${enabled}\`)
+}`)}
+<p>Contextual inference applies only when the assignment, return or argument target is a supported input primitive: <code>age: uint = input("Age: ")</code> requests <code>uint</code>. Without a reliable target, <code>input("Name: ")</code> returns <code>string</code>; use a generic argument or type token otherwise. The prompt is printed before reading. Invalid conversions and EOF report clear errors instead of returning silent defaults. The same source works in desktop builds and the browser Playground; in the Playground, each request pauses execution and shows an input field in the page.</p>
+<p>File and directory operations (desktop only, since the browser has no filesystem):</p> <code>readText</code>, <code>writeText</code>, <code>appendText</code>, <code>readLines</code>, <code>writeLines</code>, <code>appendLines</code>, <code>readBytes</code>, <code>writeBytes</code>, <code>appendBytes</code>, <code>exists</code>, <code>isFile</code>, <code>isDirectory</code>, <code>createDirectory</code>, <code>deleteFile</code>, <code>deleteDirectory</code>, <code>listDirectory</code>, <code>listFiles</code>, <code>copyFile</code>, <code>moveFile</code>, <code>copyDirectory</code>, <code>moveDirectory</code>, path helpers (<code>getFileName</code>, <code>getDirectoryName</code>, <code>getExtension</code>, <code>getFileNameWithoutExtension</code>, <code>getFullPath</code>, <code>combine</code>) and streams (<code>openRead</code>, <code>openWrite</code>, <code>openAppend</code>, <code>copyStream</code>).</p>
+<div class="callout warn"><strong>Filesystem functions are desktop only.</strong> <code>std.io.input()</code> works on desktop and in the browser Playground. Other <code>std.io</code> file/directory functions need a real filesystem and are unavailable in browser-wasm and the Playground.</div>
+<h2>Ranges and exponentiation</h2>
+<p>Ranges are language expressions, not collections: <code>0..10</code>, <code>0...10</code>, <code>0..=10</code>, <code>0 until 10</code> and <code>range(start, end[, step])</code> all iterate integers efficiently in <code>for</code>. Exclusive ends are the default; use <code>..=</code> for an inclusive upper bound. Steps may be negative, empty ranges produce no iterations, and a zero step is a compile-time or runtime error. <code>**</code> is right-associative exponentiation that preserves integer, decimal and double semantics where possible. See <a href="/docs/language.html">Language syntax</a> for examples.</p>
 <h2>std.time</h2>
 <p><code>nowMillis</code>, <code>nowSeconds</code>, <code>nowUtc</code>, <code>nowLocal</code>, <code>formatMillis</code>, <code>parseMillis</code>, <code>sleep</code>, <code>ticks</code>, <code>elapsedMillis</code>, <code>elapsedSeconds</code>, <code>monotonicMillis</code>.</p>
 <h2>std.json</h2>
@@ -545,6 +591,8 @@ ${cb(`veyra publish [--runtime <rid|all|browser-wasm>] [--project <dir>] [--self
 <h2>Local browser server</h2>
 ${cb(`veyra serve [--port <1-65535>] [--output <dir>] [--project <dir>]`, { title: 'usage', lang: 'text' })}
 <p>Serves <code>publish/browser-wasm/</code> on <code>http://127.0.0.1:8080/</code> by default. It binds loopback only, sends correct MIME types (including <code>application/wasm</code>), rejects path traversal, reports the URL, and shuts down cleanly on Ctrl+C. <code>--project</code> selects a Veyra project; <code>--output</code> serves another published folder (useful for the website). Errors: <code>VEY5452</code> when <code>index.html</code> is missing, <code>VEY5453</code> for invalid port or bind failure.</p>
+<h2>Running programs and console input</h2>
+<p><code>veyra run [--project &lt;dir&gt;] [--profile &lt;name&gt;]</code> compiles and runs the project executable. With <code>using std.io</code>, <code>input("...")</code> prints its prompt and reads a full line from standard input, so scripts can pipe input or people can type in a terminal. Invalid typed input and EOF fail with an error instead of a default value.</p>
 <h2>Editor setup</h2>
 <p><code>veyra setup vscode</code> writes VS Code configuration for the project; <code>veyra setup zed</code> writes Zed configuration. <code>veyra lsp [--stdio]</code> starts the language server; <code>veyra lsp --version</code> prints its version.</p>
 <h2>Profiles</h2>
@@ -844,7 +892,7 @@ console.log(result); // 42`, { title: 'browser console' })}
     summary: 'The standalone Veyra language server, VS Code extension features and installation, Zed extension source status, and editor setup commands.',
     html: `
 <h2>Language server</h2>
-<p><code>veyra lsp</code> starts the Veyra language server over stdin/stdout using the Language Server Protocol. Protocol messages go to stdout only; logs and diagnostics go to stderr. <code>veyra lsp --version</code> prints <code>Veyra Language Server 1.2.0</code>.</p>
+<p><code>veyra lsp</code> starts the Veyra language server over stdin/stdout using the Language Server Protocol. Protocol messages go to stdout only; logs and diagnostics go to stderr. <code>veyra lsp --version</code> prints <code>Veyra Language Server 1.2.1</code>.</p>
 <p>The server shares the compiler frontend and package manager, so it understands project manifests, restored NuGet metadata, profiles and source folders.</p>
 <h2>Capabilities</h2>
 <ul>
@@ -855,8 +903,8 @@ console.log(result); // 42`, { title: 'browser console' })}
   <li>Document formatting using the active Veyra profile.</li>
 </ul>
 <h2>VS Code</h2>
-<p>Install the packaged extension <code>veyra-language-1.2.0.vsix</code> from the <a href="/downloads.html">Downloads page</a>:</p>
-${cb(`code --install-extension veyra-language-1.2.0.vsix`, { title: 'terminal', lang: 'bash' })}
+<p>Install the packaged extension <code>veyra-language-1.2.1.vsix</code> from the <a href="/downloads.html">Downloads page</a>:</p>
+${cb(`code --install-extension veyra-language-1.2.1.vsix`, { title: 'terminal', lang: 'bash' })}
 <p>The extension registers <code>.vey</code> files, launches <code>veyra lsp</code>, and enables automatic completion suggestions for Veyra files. Run <code>veyra setup vscode</code> inside a project to write recommended workspace configuration. The extension source lives in <code>editors/vscode</code> in the repository.</p>
 <h2>Zed</h2>
 <div class="callout warn"><strong>Release status: source available, registry publication not yet complete.</strong> The Zed extension in <code>editors/zed</code> provides a Tree-sitter grammar, syntax highlighting, outline and LSP startup via <code>veyra lsp</code>. The Zed extension registry requires a pinned grammar commit and a separate repository; until that submission is approved, install it as a development extension:</div>
@@ -879,7 +927,7 @@ veyra setup zed`, { title: 'terminal', lang: 'bash' })}
 <div class="callout"><strong>Not a simulation.</strong> Programs are not translated to JavaScript. Compiler diagnostics are the real VEY diagnostics, and execution follows the same canonical IR that native builds generate from.</div>
 <h2>Architecture</h2>
 <pre class="code" tabindex="0"><code>CodeMirror editor (page)
-  │ postMessage { id, cmd: "compile" | "run", source }
+  │ postMessage { id, cmd: "compile" | "run" | "runWithInputs", source, inputs }
   ▼
 Module Web Worker ── dotnet.js ── VeyraPlayground WebAssembly
                                     ├─ Veyra lexer / parser / semantics / IR
@@ -887,12 +935,12 @@ Module Web Worker ── dotnet.js ── VeyraPlayground WebAssembly
                                     └─ IR interpreter (output, errors, limits)</code></pre>
 <ul>
   <li><code>compile</code> returns diagnostics and top-level function signatures for the editor.</li>
-  <li><code>run</code> compiles and executes, returning console output, runtime errors and diagnostics as JSON.</li>
+  <li><code>run</code> and <code>runWithInputs</code> compile and execute, returning console output, runtime errors, diagnostics, or an <code>inputRequested</code> pause with the prompt and partial output as JSON.</li>
   <li>The first load downloads the WebAssembly engine from the same site. Later runs reuse the loaded Worker.</li>
 </ul>
 <h2>Editor features</h2>
 <ul>
-  <li>Veyra syntax highlighting, line numbers, bracket matching, folding, undo/redo, indentation and search.</li>
+  <li>Veyra syntax highlighting, line numbers, bracket matching, folding, undo/redo, indentation and search, including 1.2.1 keywords, types and operators.</li>
   <li>Inline diagnostics from the real compiler, plus a diagnostics list with line/column, VEY code, message and click-to-jump.</li>
   <li>Completion for keywords, types, built-ins, standard modules and top-level functions in the current program.</li>
   <li>Hover information for keywords and declared functions.</li>
@@ -905,20 +953,23 @@ Module Web Worker ── dotnet.js ── VeyraPlayground WebAssembly
   <li><b>Clear output</b> empties the console pane.</li>
   <li><b>Reset</b> restores the selected example.</li>
   <li><b>Copy code</b> copies the editor contents; <b>Share</b> copies a URL containing the code in the query string.</li>
-  <li><b>Example</b> selects a built-in program: Hello World, Variables &amp; functions, Collections &amp; lambdas, Classes &amp; structs, .NET interop and a Browser-ready app.</li>
+  <li><b>Example</b> selects a built-in program: Hello World, Interactive input, Variables &amp; functions, Collections &amp; lambdas, Classes &amp; structs, .NET interop and a Browser-ready app.</li>
 </ul>
+<h2>Interactive input</h2>
+<p><code>std.io.input()</code> works in the Playground without changing the Veyra source. When a program calls <code>input()</code>, the worker returns an input request containing the prompt and the output produced so far. The page shows the prompt and an input field below the console. Submitting a value appends it to the collected inputs and resumes the program with the requested input; the final output is the complete transcript. Repeated requests in one program each show the field again. Invalid numeric or boolean input and EOF produce the same errors as desktop builds.</p>
+<div class="callout"><strong>Replay limitation.</strong> Browser execution is deterministic replay: each submission re-runs the program from the start with the collected input lines. This supports the console-only Playground safely, but any external side effect in code before an <code>input()</code> call would happen again on each submission. Desktop builds read the terminal directly and do not replay.</div>
 <p>Shared links encode the source in <code>?code=</code> using base64url. Nothing is stored on a server.</p>
 <h2>Supported subset</h2>
-<p>The Playground supports the full core language: variables, functions, control flow, classes, inheritance, structs, enums, match/switch, try/catch/finally and throw, lambdas, lists, sets, dictionaries, string interpolation, <code>import std</code>, and the <code>std.text</code>, <code>std.math</code> and <code>std.collections</code> modules. Safe <code>System</code> interop is available for <code>Console</code> (Write/WriteLine), <code>Math</code>, <code>String</code> (static and instance helpers), <code>Char</code>, <code>Convert</code>, numeric <code>Parse</code> methods and <code>StringBuilder</code> (constructor, Append, AppendLine, ToString).</p>
+<p>The Playground supports the full core language: variables, functions, variadic parameters, control flow, native ranges, exponentiation, classes, inheritance, structs, enums, match/switch, try/catch/finally and throw, lambdas, lists, sets, dictionaries, string interpolation, <code>decimal</code>/<code>number</code>, <code>import std</code>, and the <code>std.text</code>, <code>std.math</code>, <code>std.collections</code> and <code>std.io.input()</code> APIs. Safe <code>System</code> interop is available for <code>Console</code> (Write/WriteLine), <code>Math</code>, <code>String</code> (static and instance helpers), <code>Char</code>, <code>Convert</code>, numeric <code>Parse</code> methods and <code>StringBuilder</code> (constructor, Append, AppendLine, ToString).</p>
 <h2>Unavailable in the Playground</h2>
 <p>These produce clear diagnostics instead of failing silently:</p>
 <ul>
-  <li><code>std.io</code> and filesystem APIs — no real filesystem in the browser sandbox.</li>
-  <li><code>std.json</code> — not enabled in the Playground interpreter in 1.2.</li>
+  <li><code>std.io</code> filesystem and stream functions — no real filesystem in the browser sandbox. (Console <code>std.io.input()</code> is supported.)</li>
+  <li><code>std.json</code> — not enabled in the Playground interpreter in 1.2.1.</li>
   <li><code>std.browser</code> — the Playground does not expose the website's JavaScript context to user code.</li>
   <li><code>std.env</code> and <code>std.time</code> sleep/timers — desktop-only environment access.</li>
   <li>Native header imports, NuGet packages and arbitrary .NET types outside the curated metadata set.</li>
-  <li>Console input (<code>readLine</code>) — no interactive stdin.</li>
+  <li>Legacy <code>import std</code> <code>readLine()</code> — use <code>using std.io</code> and <code>input()</code> for interactive input in the Playground.</li>
 </ul>
 <h2>Isolation and resource limits</h2>
 <ul>
@@ -974,11 +1025,11 @@ veyra serve --project . --output website/dist --port 8080`, { title: 'terminal',
 <h2>Playground timeouts or resource limits</h2>
 <p>The Playground stops programs after 4,000,000 steps, 4 seconds of interpreted time, call depth 400, or a 6.5-second Worker timeout. An infinite loop or very large computation ends with a limit message instead of hanging the page. Click Run again after editing; Stop terminates the Worker immediately.</p>
 <h2>Playground says a feature is not available</h2>
-<p>The Playground intentionally blocks <code>std.io</code>, <code>std.json</code>, <code>std.browser</code>, <code>std.env</code>, console input, native imports, NuGet packages and .NET APIs outside the curated safe set. Use the CLI for those; see <a href="/docs/playground.html">Playground limits</a>.</p>
+<p>The Playground blocks <code>std.io</code> filesystem functions, <code>std.json</code>, <code>std.browser</code>, <code>std.env</code>, legacy <code>readLine</code>, native imports, NuGet packages and .NET APIs outside the curated safe set. <code>std.io.input()</code> is supported interactively in the Playground. Use the CLI for the rest; see <a href="/docs/playground.html">Playground limits</a>.</p>
 <h2>Package restore fails</h2>
 <p><code>VEY5401</code>/<code>VEY5402</code> indicate network access issues, an unknown package/version, or a dependency conflict. Check the package ID and version, run <code>veyra restore --verbose</code> style diagnostics (run <code>veyra restore</code> and read the SDK-style output), and verify your NuGet source configuration in <code>[packages] sources</code>. <code>VEY5403</code> means the cache is incomplete: run <code>veyra restore</code> again.</p>
 <h2>Zed extension is not in the registry</h2>
-<p>That is expected for 1.2.0. The extension source is in <code>editors/zed</code> and can be loaded as a development extension in Zed. See <a href="/docs/editors.html">Editor integration</a>.</p>
+<p>That is expected for 1.2.1. The extension source is in <code>editors/zed</code> and can be loaded as a development extension in Zed. See <a href="/docs/editors.html">Editor integration</a>.</p>
 <h2>JavaScript call fails in the browser</h2>
 <ul>
   <li><code>JavaScript function 'x' was not found</code>: add <code>x</code> to the <code>functions</code> object in <code>app.js</code> and republish or edit the published <code>app.js</code>.</li>
@@ -990,42 +1041,45 @@ veyra serve --project . --output website/dist --port 8080`, { title: 'terminal',
   {
     slug: 'migration',
     category: 'Guides',
-    title: 'Migrate from 1.1.0 to 1.2.0',
-    summary: 'Upgrade steps from Veyra 1.1.0 to 1.2.0, new commands and targets, compatibility guarantees and changed behavior.',
+    title: 'Migrate to 1.2.1',
+    summary: 'Upgrade steps from Veyra 1.2.0 to 1.2.1, new language and standard library features, compatibility guarantees and known limitations.',
     html: `
-<p>Veyra 1.2.0 is a backwards-compatible feature release. Existing 1.1.0 source code, manifests and dependency declarations continue to build without changes.</p>
+<p>Veyra 1.2.1 is a backwards-compatible feature release. Existing 1.2.0 source code, manifests, packages and publish targets continue to build without changes. The 1.1.0 migration steps are in <a href="https://github.com/Sheldevv/Veyra/blob/main/docs/MIGRATION_1.1_TO_1.2.md">docs/MIGRATION_1.1_TO_1.2.md</a>.</p>
 <h2>Upgrade steps</h2>
 <ol>
-  <li>Download the 1.2.0 CLI archive for your platform from the <a href="/downloads.html">Downloads page</a> and replace the previous CLI folder.</li>
-  <li>Install the updated VS Code extension: <code>code --install-extension veyra-language-1.2.0.vsix</code>.</li>
-  <li>Verify versions: <code>veyra --version</code> prints <code>veyra 1.2.0</code> and <code>veyra lsp --version</code> prints <code>Veyra Language Server 1.2.0</code>.</li>
+  <li>Download the 1.2.1 CLI archive for your platform from the <a href="/downloads.html">Downloads page</a> and replace the previous CLI folder.</li>
+  <li>Install the updated VS Code extension: <code>code --install-extension veyra-language-1.2.1.vsix</code>.</li>
+  <li>Verify versions: <code>veyra --version</code> prints <code>veyra 1.2.1</code> and <code>veyra lsp --version</code> prints <code>Veyra Language Server 1.2.1</code>.</li>
   <li>Run <code>veyra restore</code> and <code>veyra build</code> to confirm existing projects still compile.</li>
-  <li>Optional browser support: run <code>dotnet workload install wasm-tools</code> using the .NET 10 SDK Veyra uses.</li>
+  <li>Rebuild any website copy to pick up the updated Playground with interactive input.</li>
 </ol>
 <h2>What is new</h2>
 <ul>
-  <li><code>veyra publish --runtime browser-wasm</code> publishes a real .NET WebAssembly app to <code>publish/browser-wasm/</code>.</li>
-  <li><code>veyra serve [--port &lt;n&gt;] [--output &lt;dir&gt;] [--project &lt;dir&gt;]</code> serves browser output on loopback.</li>
-  <li><code>std.browser</code> JavaScript interop (<code>call</code>, typed helpers, <code>callAsync</code>) and <code>window.VeyraApp.call</code> exports.</li>
-  <li><code>veyra search &lt;query&gt;</code> queries the NuGet search service for package discovery.</li>
-  <li>Official website with Learn, Docs, Downloads, Showcase, Blog, Packages and the Playground.</li>
+  <li><code>decimal</code> backed by <code>System.Decimal</code> (finite precision, about 28-29 digits) with literals, arithmetic, comparisons and conversions.</li>
+  <li><code>number</code>, a tagged numeric type accepting integers, unsigned values, floats/doubles and decimals with documented promotion rules.</li>
+  <li>Native ranged loops: <code>0..10</code>, <code>0...10</code>, <code>0..=10</code>, <code>0 until 10</code> and <code>range(start, end[, step])</code>.</li>
+  <li><code>**</code> exponentiation, right-associative and tighter than <code>*</code>/<code>/</code>, preserving integer and decimal semantics where possible.</li>
+  <li>Variadic functions and methods with <code>...values: T</code> and <code>params values: T[]</code>.</li>
+  <li>Cross-platform <code>std.io.input()</code> with generic <code>input&lt;T&gt;</code>, type-token <code>input(msg, T)</code> and reliable contextual inference forms, including interactive browser Playground input.</li>
 </ul>
 <h2>Behavior changes to know</h2>
 <ul>
-  <li><code>--runtime browser-wasm</code> is now a valid publish target. <code>--single-file</code> and <code>--aot</code> with browser-wasm are rejected with <code>VEY5443</code>.</li>
-  <li>Publishing browser-wasm validates restored native assets and native header imports; projects with such dependencies fail with <code>VEY5444</code> until the native dependency is removed for the browser build.</li>
-  <li>Publishing browser-wasm requires the <code>wasm-tools</code> workload; desktop publish targets do not.</li>
-  <li>The CLI, compiler, runtime, LSP, VS Code extension and Zed extension metadata all report version 1.2.0.</li>
-  <li>Zed extension source remains available; its registry publication is still pending.</li>
+  <li>New keywords/operators are additive. Existing identifiers named <code>until</code>, <code>params</code> and <code>number</code> remain usable where the grammar allows identifiers; avoid relying on them as type names.</li>
+  <li><code>decimal</code> does not implicitly mix with <code>double</code>/<code>float</code>; add an explicit conversion. <code>number</code> with a float/double promotes to <code>double</code>.</li>
+  <li>An untyped <code>input("...")</code> still returns <code>string</code> unless the assignment/return/call target reliably infers a supported primitive type. Use <code>input&lt;T&gt;</code> or <code>input(msg, T)</code> when inference is not available.</li>
+  <li>Playground input replays execution from the start for each submitted line and is intended for console-only programs; external side effects before an input request would repeat. Desktop builds read stdin without replay.</li>
+  <li><code>std.io</code> filesystem functions remain desktop-only; only <code>input()</code> is added to the browser Playground.</li>
+  <li>A zero range step reports a compile-time error for constants (or a runtime error for variables). Integer ranges stop at limits rather than overflowing.</li>
+  <li>The CLI, compiler, runtime, LSP, VS Code extension and Zed extension metadata all report version 1.2.1.</li>
 </ul>
 <h2>No changes required</h2>
 <ul>
-  <li>Veyra syntax, standard library calls and existing desktop publish options are unchanged.</li>
-  <li>Existing manifests stay valid; new sections are optional.</li>
+  <li>Veyra syntax, standard library calls and existing desktop/browser publish options are unchanged for existing programs.</li>
+  <li>Existing manifests stay valid; new features need no manifest changes.</li>
   <li>NuGet dependencies, lock files and package cache layout are unchanged.</li>
-  <li>Desktop build output layouts and publish directories keep their 1.1.0 structure.</li>
+  <li>Existing 1.2.0 builds and published applications continue to work.</li>
 </ul>
 <h2>Rollback</h2>
-<p>Keep the previous CLI archive until you have verified your projects. To roll back, restore the 1.1.0 folder on <code>PATH</code> and the previous VSIX; manifest and source files need no downgrade edits.</p>`,
+<p>Keep the previous CLI archive until you have verified your projects. To roll back, restore the 1.2.0 folder on <code>PATH</code> and the previous VSIX; source and manifest files need no downgrade edits.</p>`,
   },
 ];

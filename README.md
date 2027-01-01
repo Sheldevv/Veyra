@@ -19,9 +19,44 @@ Veyra source (.vey)
 Built with Veyra.
 
 Official website and browser Playground: `website/` in this repository (build with
-`bash scripts/build-website.sh`). Veyra 1.2 includes the site sources and Playground engine.
+`bash scripts/build-website.sh`). Veyra 1.2.1 includes the site sources and Playground engine.
 
-## What's new in Veyra 1.2
+## What's new in Veyra 1.2.1
+
+**Language expressiveness and standard library expansion.**
+
+- **New numeric types:** `decimal` is backed by .NET `System.Decimal` with decimal literals
+  (`19.99`, `19.99m`), arithmetic, comparisons and conversions. `number` is a real tagged
+  numeric value supporting integers, unsigned values, floats/doubles and decimals with
+  documented promotion rules. Both integrate with operators, overloads, collections and
+  .NET interop. `System.Decimal` has finite precision (about 28-29 significant digits) and
+  is not arbitrary precision.
+- **Native ranged for loops:** `0..10`, `0...10`, `0..=10`, `0 until 10` and
+  `range(start, end[, step])` iterate efficiently without allocating a collection. Exclusive
+  ends are the default; inclusive `..=` is explicit. Negative/descending and empty ranges
+  work, zero steps are rejected, and overflow stops safely. See
+  [examples/ranges](examples/ranges/src/main.vey).
+- **Exponentiation `**`:** right-associative (`2 ** 3 ** 2 == 512`), tighter than `*` and
+  `/`, with unary minus below it (`-2 ** 2 == -4`). Integer, decimal, `number` and
+  floating-point semantics are preserved where possible.
+- **Variadic functions:** canonical `...values: T` plus C#-style `params values: T[]` for
+  functions and methods. Supports zero or more arguments, existing compatible lists,
+  ordinary leading parameters, returns and overload resolution.
+- **Cross-platform `std.io.input()`:** `input(message)` returns `string`;
+  `input<T>(message)` and `input(message, T)` share the same parser and validator; reliable
+  contextual inference works for `age: uint = input("Age: ")`. Supports
+  `int`, `uint`, `float`, `double`, `decimal`, `number`, `bool`, `string` and other built-in
+  primitives. The same source works with `veyra run` on the desktop and in the browser
+  Playground, where the program pauses and an input field appears; invalid input and EOF
+  report useful errors. Playground input uses deterministic replay from the start for each
+  submitted line and is intended for console-only programs.
+- **Examples and docs:** new examples for BBP Pi (double and decimal-oriented), numeric
+  types, mixed arithmetic, ranges (including descending and stepped), exponentiation,
+  variadics, interactive input, generic/type-token/inferred input, conversion errors and
+  desktop/browser input. See [docs/releases/v1.2.1.md](docs/releases/v1.2.1.md) and
+  [docs/MIGRATION_1.2_TO_1.2.1.md](docs/MIGRATION_1.2_TO_1.2.1.md).
+
+## What's new in Veyra 1.2.0
 
 **Write Veyra. Access .NET. Ship everywhere.**
 
@@ -64,12 +99,12 @@ Download the archive for your platform from the GitHub Releases page:
 
 | Platform | CLI archive | Executable |
 | --- | --- | --- |
-| Windows x64 | `veyra-1.2.0-win-x64.zip` | `veyra.exe` |
-| Windows ARM64 | `veyra-1.2.0-win-arm64.zip` | `veyra.exe` |
-| Linux x64 | `veyra-1.2.0-linux-x64.tar.gz` | `veyra` |
-| Linux ARM64 | `veyra-1.2.0-linux-arm64.tar.gz` | `veyra` |
-| macOS Intel | `veyra-1.2.0-osx-x64.tar.gz` | `veyra` |
-| Apple Silicon | `veyra-1.2.0-osx-arm64.tar.gz` | `veyra` |
+| Windows x64 | `veyra-1.2.1-win-x64.zip` | `veyra.exe` |
+| Windows ARM64 | `veyra-1.2.1-win-arm64.zip` | `veyra.exe` |
+| Linux x64 | `veyra-1.2.1-linux-x64.tar.gz` | `veyra` |
+| Linux ARM64 | `veyra-1.2.1-linux-arm64.tar.gz` | `veyra` |
+| macOS Intel | `veyra-1.2.1-osx-x64.tar.gz` | `veyra` |
+| Apple Silicon | `veyra-1.2.1-osx-arm64.tar.gz` | `veyra` |
 
 Extract the archive and put `veyra` (`veyra.exe` on Windows) and the included `Veyra.Runtime.dll`
 sidecar in the same folder on `PATH`. Release CLI builds are self-contained, so they do not need
@@ -83,7 +118,7 @@ sha256sum -c SHA256SUMS.txt
 ```
 
 ```powershell
-Get-FileHash .\veyra-1.2.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\veyra-1.2.1-win-x64.zip -Algorithm SHA256
 ```
 
 ### VS Code extension
@@ -91,7 +126,7 @@ Get-FileHash .\veyra-1.2.0-win-x64.zip -Algorithm SHA256
 Install the release extension:
 
 ```bash
-code --install-extension veyra-language-1.2.0.vsix
+code --install-extension veyra-language-1.2.1.vsix
 ```
 
 The `.vsix` includes one shared, framework-dependent language server (`server/veyra.dll`)
@@ -717,7 +752,7 @@ workflow in `.github/workflows/release.yml`. See [docs/RELEASING.md](docs/RELEAS
 Install the release `.vsix`:
 
 ```bash
-code --install-extension veyra-language-1.2.0.vsix
+code --install-extension veyra-language-1.2.1.vsix
 ```
 
 Then run `veyra setup vscode` in a project. It writes `.vscode/settings.json` (file
@@ -757,7 +792,7 @@ handles `initialize`, `shutdown`, `exit`, cancellation and document synchronizat
 
 ```bash
 veyra lsp --stdio
-veyra lsp --version             # Veyra Language Server 1.2.0
+veyra lsp --version             # Veyra Language Server 1.2.1
 ```
 
 See [docs/LSP.md](docs/LSP.md) for capabilities, protocol errors and editor configuration.
@@ -842,9 +877,9 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
   package changes automatically, including external NuGet restores and `veyra restore` runs.
   For explicit imports use `import Raylib_cs` or `using Raylib_cs`; fully qualified names such
   as `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too. After installing an
-  updated 1.2.0 VSIX over an existing installation, reload the extension window; if the
+  updated 1.2.1 VSIX over an existing installation, reload the extension window; if the
   same diagnostics remain, uninstall/reinstall the extension or run
-  `code --install-extension veyra-language-1.2.0.vsix --force`, clear a stale
+  `code --install-extension veyra-language-1.2.1.vsix --force`, clear a stale
   `veyra.server.path`/`VEYRA_SERVER_PATH`, and compare the logged bundled server hash. The
   extension now ignores implicit development build output beside the workspace.
 - **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
@@ -954,7 +989,7 @@ roles, variable templates and a block style; all frontends produce the same AST.
   `browser-wasm` publish output check when the `wasm-tools` workload is installed.
 
 Release artifacts are verified in this repository by running
-`bash scripts/package-release.sh --version 1.2.0` and checking the generated archives, VSIX
+`bash scripts/package-release.sh --version 1.2.1` and checking the generated archives, VSIX
 contents and `SHA256SUMS.txt`.
 
 Real browser tests live in `tests/browser/` (Playwright + Chromium):
@@ -1009,7 +1044,7 @@ Playground engine and builds `website/dist`.
   IR for a curated core subset and does not run the C# code generator, NuGet packages or
   arbitrary .NET APIs. Its shared links encode source in the URL query; no code is stored on a
   server. The website has no backend, accounts or first-party package registry.
-- Zed extension metadata reports 1.2.0, but the extension is source-only and not yet published
+- Zed extension metadata reports 1.2.1, but the extension is source-only and not yet published
   in the Zed registry (a pinned grammar commit and registry submission are still required).
 - Zed: the extension manifest, configuration, Tree-sitter grammar (generated and compiled
   natively with `tree-sitter`) and queries were validated; the Rust/WASM extension was not

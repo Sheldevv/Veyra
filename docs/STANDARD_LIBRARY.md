@@ -1,4 +1,4 @@
-# Veyra 1.1 Standard Library
+# Veyra Standard Library (1.2.1)
 
 Veyra 1.1 adds semantic standard-library modules. Each module is an ordinary .NET metadata
 class in `Veyra.Std` (`Veyra.Runtime.dll`), resolved through the same .NET metadata resolver as
@@ -31,12 +31,33 @@ Error handling is consistent: operations that can fail throw a catchable Veyra `
 (`VeyraError`) with a clear message. IO, type, parse, range and serialization failures are
 wrapped rather than leaking raw host exceptions. Use `try { ... } catch (Error err) { ... }`.
 
+## Language support used with the library (1.2.1)
+
+- `decimal` is backed by `System.Decimal` (finite precision, about 28-29 significant
+  digits; not arbitrary precision). Literals include `19.99` and `19.99m`; `+`, `-`, `*`,
+  `/`, `%`, comparisons, equality, negative values and conversions are supported.
+- `number` is the tagged `VeyraNumber` type accepting integers, unsigned values, floats,
+  doubles and decimals. Any numeric type converts implicitly to `number`; `number` with
+  integers/decimals stays `number`; `number` with floats/doubles is `double`; `number`
+  widens to `double`.
+- `**` is right-associative exponentiation, tighter than `*` and `/`; unary minus binds
+  lower (`-2 ** 2 == -4`).
+- Ranges iterate directly in `for`: `0..10`, `0...10`, `0..=10`, `0 until 10` and
+  `range(start, end[, step])`. Ends are exclusive unless `..=` is used; zero step is
+  rejected; descending/empty ranges work; iteration is allocation-free.
+- Variadic functions use `...values: T` (canonical) or `params values: T[]`; they must be
+  the last parameter, may be empty, accept an existing compatible list directly, and
+  report ambiguous variadic overloads with `VEY3119`.
+
 ## `std.io`
 
-Text, bytes, directories, paths and text streams.
+Typed console input plus text, bytes, directories, paths and text streams.
 
 | Veyra function | Behavior |
 | --- | --- |
+| `input(message)` | Print `message`, read one complete line from stdin and return `string` (default type). |
+| `input<T>(message)` | Print `message`, read one line and parse/return `T`. |
+| `input(message, T)` | Type-token form; identical parsing and validation to `input<T>(message)`. |
 | `readText(path)` / `writeText(path, contents)` / `appendText(path, contents)` | UTF-8 text file helpers. |
 | `readLines(path)` / `writeLines(path, lines)` / `appendLines(path, lines)` | Line-oriented `string[]` helpers. |
 | `readBytes(path)` / `writeBytes(path, bytes)` / `appendBytes(path, bytes)` | `byte[]` helpers. |
@@ -48,6 +69,20 @@ Text, bytes, directories, paths and text streams.
 | `combine(a, b[, c])` / `getFileName(path)` / `getFileNameWithoutExtension(path)` / `getDirectoryName(path)` / `getExtension(path)` / `getFullPath(path)` | Cross-platform path helpers. |
 | `openRead(path)` / `openWrite(path)` / `openAppend(path)` | Return a `StreamHandle` (`readLine()`, `readToEnd()`, `write(text)`, `writeLine(text)`, `flush()`, `close()`, `atEnd`). |
 | `copyStream(source, target)` | Copies text between two `StreamHandle` values and returns the character count. |
+
+### Input details
+
+Supported types are `int`, `uint`, `byte`, `sbyte`, `short`, `ushort`, `long`, `ulong`,
+`float`, `double`, `decimal`, `number`, `bool`, `string`, `char`. Contextual inference is
+used only when the assignment, return or call target reliably names a supported input
+primitive (`age: uint = input("Age: ")`); otherwise `input(message)` returns `string`.
+Explicit generic/type-token forms are validated at compile time. Empty lines are invalid
+for numeric/boolean targets, invalid conversions and EOF report useful errors, and desktop
+programs never silently return defaults. Desktop `std.io.input()` works in `veyra run` and
+browser Playground uses the same source with an in-page input field.
+
+Filesystem functions require a desktop runtime. In browser-wasm and the Playground only
+`std.io.input()` is available; filesystem APIs are unavailable there.
 
 ## `std.text`
 

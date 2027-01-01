@@ -190,10 +190,10 @@ public sealed class CSharpCompilerService
 
     private static string BuildDepsJson(string appName, bool includeRuntime, List<string> extraNames)
     {
-        var appKey = appName + "/1.2.0";
+        var appKey = appName + "/1.2.1";
         var dependencies = new List<string>();
-        if (includeRuntime) dependencies.Add("    \"Veyra.Runtime\": \"1.2.0\"");
-        foreach (var extra in extraNames) dependencies.Add($"    \"{extra}\": \"1.2.0\"");
+        if (includeRuntime) dependencies.Add("    \"Veyra.Runtime\": \"1.2.1\"");
+        foreach (var extra in extraNames) dependencies.Add($"    \"{extra}\": \"1.2.1\"");
 
         var sb = new StringBuilder();
         sb.Append("{\n");
@@ -212,18 +212,18 @@ public sealed class CSharpCompilerService
         sb.Append("      }");
         if (includeRuntime)
         {
-            sb.Append(",\n      \"Veyra.Runtime/1.2.0\": {\n        \"runtime\": { \"Veyra.Runtime.dll\": {} }\n      }");
+            sb.Append(",\n      \"Veyra.Runtime/1.2.1\": {\n        \"runtime\": { \"Veyra.Runtime.dll\": {} }\n      }");
         }
         foreach (var extra in extraNames)
         {
-            sb.Append($",\n      \"{extra}/1.2.0\": {{\n        \"runtime\": {{ \"{extra}.dll\": {{}} }}\n      }}");
+            sb.Append($",\n      \"{extra}/1.2.1\": {{\n        \"runtime\": {{ \"{extra}.dll\": {{}} }}\n      }}");
         }
         sb.Append("\n    }\n  },\n");
         sb.Append("  \"libraries\": {\n");
         var libraries = new List<string> { $"    \"{appKey}\": {{ \"type\": \"project\", \"serviceable\": false, \"sha512\": \"\" }}" };
-        if (includeRuntime) libraries.Add("    \"Veyra.Runtime/1.2.0\": { \"type\": \"project\", \"serviceable\": false, \"sha512\": \"\" }");
+        if (includeRuntime) libraries.Add("    \"Veyra.Runtime/1.2.1\": { \"type\": \"project\", \"serviceable\": false, \"sha512\": \"\" }");
         foreach (var extra in extraNames)
-            libraries.Add($"    \"{extra}/1.2.0\": {{ \"type\": \"project\", \"serviceable\": false, \"sha512\": \"\" }}");
+            libraries.Add($"    \"{extra}/1.2.1\": {{ \"type\": \"project\", \"serviceable\": false, \"sha512\": \"\" }}");
         sb.Append(string.Join(",\n", libraries));
         sb.Append("\n  }\n}\n");
         return sb.ToString();

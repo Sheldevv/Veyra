@@ -1,0 +1,18 @@
+using std
+using std.io
+
+fn main() {
+    name = input("Name: ")
+    age = input<uint>("Age: ")
+    price = input<decimal>("Price: ")
+    ratio = input<float>("Ratio: ")
+    enabled = input<bool>("Enabled? ")
+    amount = input<number>("Amount: ")
+
+    print(`Name: ${name}`)
+    print(`Age: ${age}`)
+    print(`Price: ${price}`)
+    print(`Ratio: ${ratio}`)
+    print(`Enabled: ${enabled}`)
+    print(`Amount + 1: ${amount + 1}`)
+}

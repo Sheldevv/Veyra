@@ -434,7 +434,10 @@ public sealed class CSharpCodeGenerator
     {
         var item = "__vy_item" + _tempCounter++;
         var iterable = EmitExpression(forEach.Iterable);
-        WriteLine($"foreach (var {item} in global::Veyra.Runtime.VeyraRuntime.ToEnumerable({iterable}))");
+        var enumerable = forEach.Iterable.Type.Kind == TypeKind.Range
+            ? iterable
+            : $"global::Veyra.Runtime.VeyraRuntime.ToEnumerable({iterable})";
+        WriteLine($"foreach (var {item} in {enumerable})");
         OpenBrace();
         var unboxed = UnboxForEachElement(forEach.SourceElementType, item);
         var initializer = forEach.ElementConversion.IsIdentity
@@ -604,9 +607,18 @@ public sealed class CSharpCodeGenerator
 
     private string EmitCall(IrCall call)
     {
-        var args = string.Join(", ", call.Arguments.Select(EmitExpression));
+        var args = call.IsVariadic ? EmitVariadicArguments(call) : string.Join(", ", call.Arguments.Select(EmitExpression));
         switch (call.Kind)
         {
+            case CallKind.StdInput:
+            {
+                var target = CSharpTypeMapper.Map(call.InputType ?? call.Type);
+                return $"global::Veyra.Runtime.VeyraInput.Read<{target}>({args})";
+            }
+            case CallKind.Range:
+                return EmitRangeCall(call);
+            case CallKind.NumericConversion:
+                return $"(({CSharpTypeMapper.Map(call.Type)})({EmitExpression(call.Arguments[0])}))";
             case CallKind.UserFunction:
                 return $"{FunctionCsName(call.Function)}({args})";
             case CallKind.UserMethod:
@@ -641,6 +653,45 @@ public sealed class CSharpCodeGenerator
             default:
                 return "null";
         }
+    }
+
+    private string EmitVariadicArguments(IrCall call)
+    {
+        var parts = new List<string>();
+        var start = call.VariadicArgumentStart;
+        for (var i = 0; i < start && i < call.Arguments.Count; i++)
+            parts.Add(EmitExpression(call.Arguments[i]));
+        if (call.VariadicPassesList)
+        {
+            if (start < call.Arguments.Count) parts.Add(EmitExpression(call.Arguments[start]));
+        }
+        else
+        {
+            var elementType = CSharpTypeMapper.Map(call.VariadicElementType ?? PrimitiveType.Dynamic);
+            var items = new List<string>();
+            for (var i = start; i < call.Arguments.Count; i++) items.Add(EmitExpression(call.Arguments[i]));
+            parts.Add($"new global::Veyra.Runtime.VeyraList<{elementType}> {{ {string.Join(", ", items)} }}");
+        }
+        return string.Join(", ", parts);
+    }
+
+    private string EmitRangeCall(IrCall call)
+    {
+        string LongArg(int index) => $"((long)({EmitExpression(call.Arguments[index])}))";
+        string start, end, step;
+        if (call.Arguments.Count == 1)
+        {
+            start = "0L";
+            end = LongArg(0);
+            step = "1L";
+        }
+        else
+        {
+            start = LongArg(0);
+            end = LongArg(1);
+            step = call.Arguments.Count >= 3 ? LongArg(2) : "1L";
+        }
+        return $"global::Veyra.Runtime.VeyraRuntime.Range({start}, {end}, {step}, {(call.RangeInclusive ? "true" : "false")})";
     }
 
     private string EmitCollectionCall(IrCall call)
@@ -902,6 +953,11 @@ public sealed class CSharpCodeGenerator
             case BinaryKind.Comparison:
             case BinaryKind.Bitwise:
             {
+                if (binary.Operator == BinaryOperator.Power)
+                {
+                    var resultType = CSharpTypeMapper.Map(binary.Type);
+                    return $"global::Veyra.Runtime.VeyraRuntime.Pow(({resultType})({EmitExpression(binary.Left)}), ({resultType})({EmitExpression(binary.Right)}))";
+                }
                 var op = BinaryOperatorText(binary.Operator);
                 if (binary.Operator is BinaryOperator.ShiftLeft or BinaryOperator.ShiftRight &&
                     binary.Right.Type.Kind is TypeKind.Long or TypeKind.ULong or TypeKind.UInt)
@@ -1021,6 +1077,11 @@ public sealed class CSharpCodeGenerator
         }
         var value = EmitExpression(assignment.Value);
         var targetType = CSharpTypeMapper.Map(assignment.Target.Type);
+        if (assignment.Kind == AssignmentKind.NumericCompound && assignment.Operator == AssignmentOperator.PowerAssign)
+        {
+            var promotedType = CSharpTypeMapper.Map(assignment.PromotedType);
+            return $"{target} = (({targetType})global::Veyra.Runtime.VeyraRuntime.Pow(({promotedType})({target}), ({promotedType})({value})))";
+        }
         switch (assignment.Kind)
         {
             case AssignmentKind.NumericCompound:
@@ -1087,6 +1148,7 @@ public sealed class CSharpCodeGenerator
             case ConversionKind.Numeric:
             case ConversionKind.LiteralNumeric:
             case ConversionKind.Reference:
+            case ConversionKind.NumberToDouble:
                 return $"(({target})({operand}))";
             case ConversionKind.ToDynamic:
                 return $"((object)({operand}))";
@@ -1115,6 +1177,8 @@ public sealed class CSharpCodeGenerator
                     case TypeKind.ULong: return $"global::System.Convert.ToUInt64({operand})";
                     case TypeKind.Float: return $"global::System.Convert.ToSingle({operand})";
                     case TypeKind.Double: return $"global::System.Convert.ToDouble({operand})";
+                    case TypeKind.Decimal: return $"global::System.Convert.ToDecimal({operand})";
+                    case TypeKind.Number: return $"global::Veyra.Runtime.VeyraRuntime.ToNumber({operand})";
                     case TypeKind.Char: return $"global::System.Convert.ToChar({operand})";
                     default: return $"(({target})({operand}))";
                 }
@@ -1130,6 +1194,7 @@ public sealed class CSharpCodeGenerator
         BinaryOperator.Multiply => "*",
         BinaryOperator.Divide => "/",
         BinaryOperator.Modulo => "%",
+        BinaryOperator.Power => "**",
         BinaryOperator.Equal => "==",
         BinaryOperator.NotEqual => "!=",
         BinaryOperator.Less => "<",
@@ -1164,6 +1229,11 @@ public sealed class CSharpCodeGenerator
                 var text = value.ToString("R", CultureInfo.InvariantCulture);
                 if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e')) text += ".0";
                 return text;
+            }
+            case LiteralKind.Decimal:
+            {
+                decimal value = literal.Value is decimal m ? m : 0m;
+                return value.ToString(CultureInfo.InvariantCulture) + "m";
             }
             case LiteralKind.String:
                 return "\"" + EscapeString(literal.Value as string ?? "") + "\"";

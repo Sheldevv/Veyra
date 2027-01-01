@@ -46,6 +46,7 @@ public sealed class ParameterSymbol : Symbol
     public VeyraType Type { get; set; } = PrimitiveType.Void;
     public Parameter? Declaration { get; set; }
     public int Index { get; set; }
+    public bool IsVariadic { get; set; }
 
     public ParameterSymbol(string name, SourceSpan span) : base(name, span) { }
 }

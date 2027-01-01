@@ -5,7 +5,7 @@ public static class StandardLibrary
 {
     public static readonly IReadOnlyList<string> ModuleNames = new[]
     {
-        "io", "text", "collections", "math", "time", "json", "env",
+        "io", "text", "collections", "math", "time", "json", "env", "browser",
     };
 
     private static readonly Dictionary<string, string> RuntimeClasses = new(StringComparer.Ordinal)
@@ -17,6 +17,7 @@ public static class StandardLibrary
         ["time"] = "Time",
         ["json"] = "Json",
         ["env"] = "Env",
+        ["browser"] = "Browser",
     };
 
     public static bool IsLegacyTarget(string target) => target == "std";

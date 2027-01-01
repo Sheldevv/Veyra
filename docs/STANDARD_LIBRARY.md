@@ -135,6 +135,14 @@ JSON values convert to Veyra-friendly dynamic data structures:
 | `machineName()`, `userName()`, `osVersion()`, `platform()` | Environment information. `platform()` returns `"windows"`, `"macos"`, `"linux"` or `"unknown"`. |
 | `newLine()`, `processorCount()`, `processId()` | Newline sequence and process facts. |
 
+## `std.browser` (browser-wasm only)
+
+`import std.browser` gives access to JavaScript interop in browser WebAssembly applications:
+`call`, `callText`, `callBool`, `callNumber`, `callInt` and `callAsync`. The module compiles in
+desktop projects, but calling its functions outside `browser-wasm` raises a catchable `Error`
+with publish guidance. See [JAVASCRIPT_INTEROP.md](JAVASCRIPT_INTEROP.md) for signatures,
+examples and limits. The Playground blocks `std.browser`.
+
 ## Compatibility
 
 - Veyra 1.0 programs that use `import std` or only existing language features compile and run

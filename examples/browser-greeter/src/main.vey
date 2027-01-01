@@ -1,0 +1,12 @@
+import std
+import std.browser
+
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+fn main() {
+    print("Hello from Veyra browser WebAssembly!")
+    print("asset: " + Assets.readText("note.txt"))
+    print(std.browser.callText("greet", "[\"Veyra\"]"))
+}

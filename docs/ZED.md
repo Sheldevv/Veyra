@@ -9,7 +9,7 @@ language server. The language server itself is not rewritten in Rust; the extens
 
 ```text
 editors/zed/
-  extension.toml              Extension manifest (version 1.1.0)
+  extension.toml              Extension manifest (version 1.2.0)
   Cargo.toml, src/lib.rs      Rust glue: resolves `veyra` on PATH or settings, launches `veyra lsp`
   languages/veyra/
     config.toml               .vey file recognition, comments, brackets/auto-closing, indentation
@@ -33,7 +33,7 @@ editors/zed/
 
 ## Install as a development extension
 
-1. Install Veyra 1.1.0 and ensure `veyra` plus `Veyra.Runtime.dll` are in the same folder on
+1. Install Veyra 1.2.0 and ensure `veyra` plus `Veyra.Runtime.dll` are in the same folder on
    `PATH`.
 2. Clone the repository (the commit containing `editors/zed/tree-sitter-veyra` must be
    available where Zed can clone it from; locally you can point the grammar repository at a

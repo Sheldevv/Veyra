@@ -1,0 +1,1 @@
+This text asset is embedded from assets/note.txt and read with Assets.readText.

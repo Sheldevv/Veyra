@@ -1,0 +1,19 @@
+import std
+
+fn main() {
+    numbers = [1, 2, 3, 4, 5]
+    evens = numbers.filter((n) => n % 2 == 0)
+    print("evens: " + toString(evens))
+    print("doubled: " + toString(evens.map((n) => n * 10)))
+    print("sum: " + toString(numbers.reduce(0, (a, b) => a + b)))
+
+    scores = {"Ada": 98, "Linus": 91}
+    scores["Grace"] = 100
+    for name in scores.keys() {
+        print(name + " -> " + toString(scores[name]))
+    }
+
+    tags = {"veyra", "dotnet", "veyra"}
+    tags.add("wasm")
+    print("tags: " + toString(tags))
+}

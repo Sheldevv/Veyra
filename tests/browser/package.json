@@ -1,0 +1,14 @@
+{
+  "name": "veyra-browser-tests",
+  "private": true,
+  "version": "1.2.0",
+  "type": "module",
+  "description": "Real Chromium tests for Veyra browser-wasm output and the official website/Playground.",
+  "scripts": {
+    "test:browser-app": "node browser-wasm.test.mjs",
+    "test:website": "node website.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

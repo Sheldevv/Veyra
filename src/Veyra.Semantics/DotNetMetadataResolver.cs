@@ -138,10 +138,10 @@ public sealed class DotNetMetadataResolver
     /// <summary>Project/package references that were successfully added to the Roslyn compilation (excludes framework assemblies).</summary>
     public IReadOnlyList<string> LoadedExternalReferencePaths { get; }
 
-    public DotNetMetadataResolver(IEnumerable<string> extraReferencePaths, string? runtimeAssemblyPath)
+    public DotNetMetadataResolver(IEnumerable<string> extraReferencePaths, string? runtimeAssemblyPath, byte[]? runtimeAssemblyImage = null, bool loadFrameworkMetadata = true, IEnumerable<byte[]>? referenceImages = null)
     {
         var paths = new HashSet<string>(StringComparer.Ordinal);
-        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        var tpa = loadFrameworkMetadata ? AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string : null;
         if (!string.IsNullOrEmpty(tpa))
         {
             foreach (var path in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
@@ -182,6 +182,12 @@ public sealed class DotNetMetadataResolver
             }
             cacheKeyBuilder.Append('\n');
         }
+        if (runtimeAssemblyImage is not null)
+            cacheKeyBuilder.Append("embedded-runtime:").Append(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(runtimeAssemblyImage))).Append('\n');
+        cacheKeyBuilder.Append("frame:").Append(loadFrameworkMetadata ? '1' : '0').Append('\n');
+        var imageList = referenceImages?.Where(i => i is { Length: > 0 }).ToList() ?? new List<byte[]>();
+        foreach (var image in imageList)
+            cacheKeyBuilder.Append("image:").Append(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image))).Append('\n');
         var cacheKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(cacheKeyBuilder.ToString())));
         lock (CompilationCacheGate)
         {
@@ -223,6 +229,26 @@ public sealed class DotNetMetadataResolver
             {
                 // Ignore unreadable native or non-managed files.
             }
+        }
+        if (runtimeAssemblyImage is { Length: > 0 })
+        {
+            try
+            {
+                var reference = MetadataReference.CreateFromImage(runtimeAssemblyImage);
+                references.Add(reference);
+                loadedPaths.Add("<embedded>Veyra.Runtime.dll");
+                externalReferences["<embedded>Veyra.Runtime.dll"] = reference;
+            }
+            catch
+            {
+                // Ignore invalid image bytes.
+            }
+        }
+
+        foreach (var image in imageList)
+        {
+            try { references.Add(MetadataReference.CreateFromImage(image)); }
+            catch { /* ignore invalid image */ }
         }
 
         var compilation = CSharpCompilation.Create(

@@ -617,7 +617,7 @@ public class ReleaseReadinessTests
         Assert.NotNull(directory);
         var root = directory!.FullName;
         var version = Veyra.Cli.Program.Version;
-        Assert.Equal("1.1.0", version);
+        Assert.Equal("1.2.0", version);
 
         var cliOut = new StringWriter();
         var cliErr = new StringWriter();

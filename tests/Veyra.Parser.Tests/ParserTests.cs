@@ -277,4 +277,14 @@ public class ParserTests
         Assert.Contains(result.Unit.TopLevelStatements, s => s is IfStatement);
         Assert.Contains(result.Unit.TopLevelStatements, s => s is TryStatement);
     }
+
+    [Fact]
+    public void StrayClosingBraceReportsErrorAndTerminates()
+    {
+        var task = Task.Run(() => Parse("import std\n\nfn main() {\n    print(\"ok\")\n}\n}"));
+        Assert.True(task.Wait(TimeSpan.FromSeconds(5)), "The parser did not terminate on a stray closing brace.");
+        var result = task.Result;
+        Assert.True(result.HasErrors);
+        Assert.Contains(result.Diagnostics, d => d.Code == "VEY2015");
+    }
 }

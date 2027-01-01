@@ -4,10 +4,10 @@ Language support for the [Veyra](../../README.md) programming language.
 
 ## Installation
 
-Download `veyra-language-1.1.0.vsix` from the Veyra GitHub release and install it:
+Download `veyra-language-1.2.0.vsix` from the Veyra GitHub release and install it:
 
 ```bash
-code --install-extension veyra-language-1.1.0.vsix
+code --install-extension veyra-language-1.2.0.vsix
 ```
 
 The release `.vsix` bundles one shared, framework-dependent Veyra language server
@@ -78,12 +78,12 @@ restarts it up to five times and reports details in the **Veyra** output channel
 cd editors/vscode
 npm ci
 npm run compile
-npm run package        # produces veyra-language-1.1.0.vsix from the current workspace
-code --install-extension veyra-language-1.1.0.vsix
+npm run package        # produces veyra-language-1.2.0.vsix from the current workspace
+code --install-extension veyra-language-1.2.0.vsix
 ```
 
 To produce the release `.vsix` with the shared framework-dependent language server, run
-`bash scripts/package-release.sh --version 1.1.0` from the repository root. A local unpacked
+`bash scripts/package-release.sh --version 1.2.0` from the repository root. A local unpacked
 build can also find a development checkout automatically.
 
 ## Troubleshooting
@@ -119,7 +119,7 @@ build can also find a development checkout automatically.
 - **Old Veyra 1.1.0 extension still shows the same errors after downloading the updated
   VSIX** — VS Code keeps an already-installed extension until it is replaced. Uninstall
   `veyra.veyra-language`, reload VS Code, and install the new VSIX, or run
-  `code --install-extension veyra-language-1.1.0.vsix --force` and reload. The new extension
+  `code --install-extension veyra-language-1.2.0.vsix --force` and reload. The new extension
   only launches its bundled `server/veyra.dll`; it does not scan parent `Veyra.sln` folders
   for development binaries. If `veyra.server.path` or `VEYRA_SERVER_PATH` is set, confirm that
   it points to the intended server, or clear it to use the bundled one. Compare the

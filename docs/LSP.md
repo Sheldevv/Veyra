@@ -1,6 +1,6 @@
 # Standalone Veyra Language Server
 
-Veyra 1.1 ships the existing language server as a CLI command. The implementation lives once,
+Veyra 1.2 ships the existing language server as a CLI command. The implementation lives once,
 in `src/Veyra.Cli/LanguageServer` (namespace `Veyra.LanguageServer`), and is shared by:
 
 - `veyra lsp` from the CLI;
@@ -20,7 +20,7 @@ veyra lsp --help
 over stdin/stdout using `Content-Length` framing. **Stdout carries protocol messages only.**
 Logs, warnings and internal errors are written to stderr.
 
-`veyra lsp --version` prints `Veyra Language Server 1.1.0` (sourced from the shared CLI version
+`veyra lsp --version` prints `Veyra Language Server 1.2.0` (sourced from the shared CLI version
 constant). Launching from any project directory works: the server resolves `veyra.toml` from
 the LSP `initialize` `rootUri`, `rootPath` or `workspaceFolders`, or from the opened document
 when no root is supplied.

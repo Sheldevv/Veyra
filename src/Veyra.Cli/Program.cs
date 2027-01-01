@@ -9,11 +9,11 @@ namespace Veyra.Cli;
 
 public static class Program
 {
-    public const string Version = "1.1.0";
+    public const string Version = "1.2.0";
 
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
-        "--profile", "--project", "-o", "--output", "--extends", "--file", "--folder", "--runtime",
+        "--profile", "--project", "-o", "--output", "--extends", "--file", "--folder", "--runtime", "--port", "--take",
     };
 
     public static int Main(string[] args)
@@ -64,7 +64,9 @@ public static class Program
             "remove" => CommandRemove(rest, output, error),
             "restore" => CommandRestore(rest, output, error),
             "update" => CommandUpdate(rest, output, error),
+            "search" => CommandSearch(rest, output, error),
             "publish" => CommandPublish(rest, output, error),
+            "serve" => CommandServe(rest, output, error),
             "setup" => CommandSetup(rest, output, error),
             "profile" => CommandProfile(rest, output, error),
             "dotnet" => CommandDotNet(rest, output, error),
@@ -674,6 +676,54 @@ public static class Program
         return 0;
     }
 
+    private static int CommandSearch(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "search", "--take") is { } usage) return usage;
+        if (parsed.Positional.Count == 0)
+        {
+            error.WriteLine("error VEY5435: Missing search query. Usage: veyra search <query> [--take <n>]");
+            return 2;
+        }
+        var query = string.Join(" ", parsed.Positional);
+        var take = 10;
+        if (parsed.Has("--take"))
+        {
+            var raw = parsed.Get("--take");
+            if (!int.TryParse(raw, out take) || take < 1 || take > 50)
+            {
+                error.WriteLine($"error VEY5436: Invalid --take value '{raw}'. Use an integer from 1 to 50.");
+                return 2;
+            }
+        }
+        var results = PackageSearch.Search(query, take, out var searchError);
+        if (searchError is not null)
+        {
+            error.WriteLine($"error VEY5437: Package search failed: {searchError}");
+            return 1;
+        }
+        if (results.Count == 0)
+        {
+            output.WriteLine($"No NuGet packages matched '{query}'.");
+            return 0;
+        }
+        output.WriteLine($"NuGet packages matching '{query}' ({results.Count}):");
+        foreach (var result in results)
+        {
+            output.WriteLine();
+            output.WriteLine($"{result.Id} {result.Version}");
+            if (!string.IsNullOrWhiteSpace(result.Description))
+            {
+                var description = result.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                output.WriteLine(description.Length > 160 ? "  " + description[..157] + "..." : "  " + description);
+            }
+            output.WriteLine($"  https://www.nuget.org/packages/{result.Id}/{result.Version}");
+        }
+        output.WriteLine();
+        output.WriteLine("Add a package with: veyra add <Package>[@<version>]");
+        return 0;
+    }
+
     // ---------------------------------------------------------------- publish
 
     private static int CommandPublish(string[] args, TextWriter output, TextWriter error)
@@ -693,9 +743,9 @@ public static class Program
             error.WriteLine("error VEY5442: Option '--runtime' requires a runtime identifier or 'all'.");
             return 2;
         }
-        if (requestedRuntime is not null && !PublishService.IsAll(requestedRuntime) && !SdkBuild.IsSupportedRuntime(requestedRuntime))
+        if (requestedRuntime is not null && !PublishService.IsAll(requestedRuntime) && !SdkBuild.IsSupportedRuntime(requestedRuntime) && !BrowserPublishService.IsBrowserWasm(requestedRuntime))
         {
-            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{requestedRuntime}'. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, or 'all'.");
+            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{requestedRuntime}'. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, browser-wasm, or 'all'.");
             return 1;
         }
         var verbose = parsed.Has("--verbose");
@@ -704,9 +754,9 @@ public static class Program
         var configuredRuntime = requestedRuntime ?? manifest.PublishRuntime;
         if (!string.IsNullOrWhiteSpace(configuredRuntime)) configuredRuntime = configuredRuntime!.Trim().ToLowerInvariant();
         var allRuntimes = PublishService.IsAll(configuredRuntime);
-        if (configuredRuntime is not null && !allRuntimes && !SdkBuild.IsSupportedRuntime(configuredRuntime))
+        if (configuredRuntime is not null && !allRuntimes && !SdkBuild.IsSupportedRuntime(configuredRuntime) && !BrowserPublishService.IsBrowserWasm(configuredRuntime))
         {
-            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{configuredRuntime}' from [publish] runtime. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, or 'all'.");
+            error.WriteLine($"error VEY5442: Unsupported runtime identifier '{configuredRuntime}' from [publish] runtime. Supported: {string.Join(", ", SdkBuild.SupportedRuntimes)}, browser-wasm, or 'all'.");
             return 1;
         }
         var selfContainedValue = parsed.Get("--self-contained");
@@ -726,6 +776,12 @@ public static class Program
             return 1;
         }
         var runtime = configuredRuntime;
+        var browserWasm = BrowserPublishService.IsBrowserWasm(runtime);
+        if (browserWasm && (singleFile || aot))
+        {
+            error.WriteLine("error VEY5443: --single-file and --aot are not supported for browser-wasm; the browser target always produces framework runtime artifacts plus app files.");
+            return 1;
+        }
         if (runtime is null && (singleFile || aot))
             runtime = SdkBuild.CurrentHostRuntime();
         var selfContained = explicitSelfContained
@@ -756,6 +812,19 @@ public static class Program
         if (result.Assets.Count > 0) output.WriteLine($"Including {result.Assets.Count} asset file(s).");
 
         var publishDirectory = parsed.Get("-o") ?? parsed.Get("--output");
+        if (browserWasm)
+        {
+            var browserDiagnostics = new DiagnosticBag();
+            BrowserPublishService.Validate(result, directory, browserDiagnostics);
+            PrintDiagnostics(browserDiagnostics, error);
+            if (browserDiagnostics.HasErrors) return 1;
+            var browserOutput = Path.GetFullPath(publishDirectory ?? Path.Combine(directory, "publish", "browser-wasm"));
+            var browserStaging = Path.Combine(directory, "obj", "publish", result.AssemblyName, "Release", "browser-wasm");
+            output.WriteLine($"Publishing {result.AssemblyName} for browser-wasm...");
+            if (!BrowserPublishService.Publish(result, manifest, directory, browserStaging, browserOutput, output, error, out _)) return 1;
+            return 0;
+        }
+
         var mode = (selfContained ? "self-contained" : "framework-dependent") + (singleFile ? ", single-file" : "") + (aot ? ", Native AOT" : "");
 
         bool PublishOne(string? targetRuntime, string outputDirectory, bool announce)
@@ -796,6 +865,68 @@ public static class Program
         var defaultOutput = runtime is null ? Path.Combine(directory, "publish") : Path.Combine(directory, "publish", runtime);
         var outputDirectory = Path.GetFullPath(publishDirectory ?? defaultOutput);
         if (!PublishOne(runtime, outputDirectory, announce: true)) return 1;
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- serve
+
+    private static int CommandServe(string[] args, TextWriter output, TextWriter error)
+    {
+        var parsed = ParseArgs(args);
+        if (ValidateArgs(parsed, error, "serve", "--project", "--port", "--output", "-o") is { } usage) return usage;
+        if (parsed.Positional.Count > 0)
+        {
+            error.WriteLine($"error VEY5400: Unexpected argument '{parsed.Positional[0]}'. Usage: veyra serve [--port <port>] [--output <dir>] [--project <dir>]");
+            return 2;
+        }
+        if (RequireProject(error, ProjectOption(parsed)) is not { } project) return 1;
+        (var directory, _) = project;
+        var port = 8080;
+        if (parsed.Has("--port"))
+        {
+            var rawPort = parsed.Get("--port");
+            if (!int.TryParse(rawPort, out port) || port < 1 || port > 65535)
+            {
+                error.WriteLine($"error VEY5453: Invalid port '{rawPort}'. Port must be an integer from 1 to 65535.");
+                return 2;
+            }
+        }
+        var outputDirectory = Path.GetFullPath(parsed.Get("--output") ?? parsed.Get("-o") ?? Path.Combine(directory, "publish", "browser-wasm"));
+        if (!Directory.Exists(outputDirectory) || !File.Exists(Path.Combine(outputDirectory, "index.html")))
+        {
+            error.WriteLine($"error VEY5452: Browser output not found at '{outputDirectory}'.");
+            error.WriteLine("Run 'veyra publish --runtime browser-wasm' first, or pass --output <dir> to serve another folder.");
+            return 1;
+        }
+        using var server = new StaticFileServer(outputDirectory, port);
+        try
+        {
+            server.Start();
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            error.WriteLine($"error VEY5453: Cannot bind http://127.0.0.1:{port}/ ({ex.Message}). Use --port <port> to choose another port.");
+            return 1;
+        }
+        output.WriteLine($"Serving {outputDirectory} at {server.Url}");
+        output.WriteLine("Loopback only. Press Ctrl+C to stop.");
+        output.Flush();
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            server.RunAsync(cancellation.Token).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            Console.CancelKeyPress -= handler;
+        }
+        output.WriteLine("Stopped.");
         return 0;
     }
 
@@ -1049,7 +1180,9 @@ public static class Program
             "remove" => "Usage: veyra remove <Package>\nRemoves a package dependency.",
             "restore" => "Usage: veyra restore\nRestores all package dependencies from veyra.toml.",
             "update" => "Usage: veyra update [Package]\nUpdates one or all package dependencies to the newest matching version.",
-            "publish" => "Usage: veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]\nPublishes with dotnet publish into publish/<rid>/ by default. --runtime all publishes win-x64, win-arm64, linux-x64, linux-arm64, osx-x64 and osx-arm64.",
+            "search" => "Usage: veyra search <query> [--take <n>]\nSearches the NuGet package index for matching packages. Veyra 1.2 does not host its own package registry.",
+            "publish" => "Usage: veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]\nPublishes with dotnet publish into publish/<rid>/ by default. --runtime all publishes win-x64, win-arm64, linux-x64, linux-arm64, osx-x64 and osx-arm64.\n--runtime browser-wasm publishes a .NET WebAssembly application into publish/browser-wasm/ (requires the .NET wasm-tools workload).",
+            "serve" => "Usage: veyra serve [--port <port>] [--output <dir>] [--project <dir>]\nServes publish/browser-wasm/ on http://127.0.0.1:8080/ by default. Loopback only; press Ctrl+C to stop.",
             "setup" => "Usage: veyra setup vscode|zed\nWrites editor configuration for Veyra projects.",
             "profile" => "Usage: veyra profile list|install <name|path>|create <name> [--extends <base>]|use <name>",
             "dotnet" => "Usage: veyra dotnet install [version] | path [dir] | bin --file <path>|--folder <dir> | remove [version] | list | info | use <version> | detect",
@@ -1076,6 +1209,8 @@ public static class Program
         output.WriteLine("  format [--check]             Format source files");
         output.WriteLine("  publish [--runtime <rid>|all] Publish for one runtime or all six supported runtimes");
         output.WriteLine("  publish --single-file        Publish one executable with assets and native libraries bundled");
+        output.WriteLine("  publish --runtime browser-wasm Publish a .NET WebAssembly browser application");
+        output.WriteLine("  serve [--port <port>]        Serve browser-WASM output on loopback");
         output.WriteLine("  setup vscode|zed             Write editor configuration");
         output.WriteLine("  lsp [--stdio]                Start the standalone language server (LSP over stdio)");
         output.WriteLine();
@@ -1084,6 +1219,7 @@ public static class Program
         output.WriteLine("  remove <Pkg>                 Remove a dependency");
         output.WriteLine("  restore                      Restore dependencies");
         output.WriteLine("  update [Pkg]                 Update dependencies");
+        output.WriteLine("  search <query> [--take <n>]  Search the NuGet package index");
         output.WriteLine();
         output.WriteLine("Language profiles:");
         output.WriteLine("  profile list                 List profiles");

@@ -182,6 +182,7 @@ public abstract class ParserBase
         SkipNewlinesAndSemicolons();
         while (!AtEnd)
         {
+            var before = Pos;
             if (Check(TokenKind.Indent) || Check(TokenKind.Dedent))
             {
                 Error("VEY2101", "Unexpected indentation at the top level.", Current.Span);
@@ -207,6 +208,12 @@ public abstract class ParserBase
             }
             ExpectStatementSeparator();
             SkipNewlinesAndSemicolons();
+            if (Pos == before && !AtEnd)
+            {
+                Error("VEY2015", $"Unexpected '{Describe(Current)}' at the top level.", Current.Span);
+                Advance();
+                SkipNewlinesAndSemicolons();
+            }
         }
         return unit;
     }

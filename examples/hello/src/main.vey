@@ -1,0 +1,10 @@
+import std
+
+fn greet(name: string) -> string {
+    return "Hello, " + name + "!"
+}
+
+fn main() {
+    print(greet("Veyra"))
+    print("Write Veyra. Access .NET. Ship everywhere.")
+}

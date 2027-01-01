@@ -18,29 +18,43 @@ Veyra source (.vey)
 
 Built with Veyra.
 
-## What's new in Veyra 1.1
+Official website and browser Playground: `website/` in this repository (build with
+`bash scripts/build-website.sh`). Veyra 1.2 includes the site sources and Playground engine.
 
-- **Standalone language server:** `veyra lsp [--stdio]` runs the existing LSP server over
-  stdin/stdout from any editor and project directory. Stdout carries protocol messages only;
-  logs and diagnostics are sent as LSP notifications (logs to stderr). See
-  [docs/LSP.md](docs/LSP.md).
-- **Dependency-aware IntelliSense:** the language server resolves NuGet packages from
-  `veyra.toml` through the same restore and metadata pipeline as the compiler, reads restored
-  compile assets from `obj/project.assets.json`, and includes transitive dependencies,
-  target-framework/runtime asset selection and the NuGet global package cache. Completion,
-  hover, signature help and diagnostics refresh after `veyra restore`, manifest edits,
-  `obj/project.assets.json` or package asset changes without reopening files.
-- **Zed support:** official extension source in [`editors/zed`](editors/zed) with a
-  Tree-sitter grammar, highlighting, outline, brackets, indentation, folding and automatic
-  `veyra lsp` startup. See [docs/ZED.md](docs/ZED.md).
-- **`using` directives:** bring Veyra namespaces, .NET namespaces and standard modules into
-  unqualified scope with aliases, visibility checks and ambiguity diagnostics. Existing
-  `import` and fully qualified access keep working. See [docs/USING.md](docs/USING.md).
-- **Standard library modules:** `std.io`, `std.text`, `std.collections`, `std.math`,
-  `std.time`, `std.json` and `std.env` with documented, tested APIs and catchable `Error`
-  handling. See [docs/STANDARD_LIBRARY.md](docs/STANDARD_LIBRARY.md).
-- **Migration:** no breaking project changes; rename identifiers named `using` because it is
-  now a reserved keyword. See [docs/MIGRATION_1.0_TO_1.1.md](docs/MIGRATION_1.0_TO_1.1.md).
+## What's new in Veyra 1.2
+
+**Write Veyra. Access .NET. Ship everywhere.**
+
+- **Real browser WebAssembly:** `veyra publish --runtime browser-wasm` publishes a .NET
+  WebAssembly application to `publish/browser-wasm/` with `index.html`, `app.js`, `app.css`,
+  `_framework/` and assets. It needs the .NET 10 `wasm-tools` workload. Browser-incompatible
+  native package assets and native header imports report `VEY5444` generically; `--single-file`
+  and `--aot` are rejected with `VEY5443`. See [docs/WEBASSEMBLY.md](docs/WEBASSEMBLY.md).
+- **Local browser server:** `veyra serve [--port <n>] [--output <dir>] [--project <dir>]`
+  serves browser output on `http://127.0.0.1:8080/` (loopback only) with `application/wasm`,
+  path-traversal protection, URL reporting, graceful shutdown and `VEY5452`/`VEY5453` errors.
+- **JavaScript interop:** `std.browser` (`call`, `callText`, `callBool`, `callNumber`,
+  `callInt`, `callAsync`) calls functions defined in the published `app.js`, and
+  `window.VeyraApp.call` calls exported Veyra functions. Async calls use callbacks. Desktop
+  builds report an actionable error if called. See
+  [docs/JAVASCRIPT_INTEROP.md](docs/JAVASCRIPT_INTEROP.md).
+- **Official website, Learn, Docs and Playground:** Home, 13 Learn steps, 22 docs topics,
+  Downloads with real GitHub assets, Showcase from repository examples, Blog/releases,
+  Packages, and an interactive Playground that runs real Veyra compiler semantics in a
+  WebAssembly Worker with real `VEY` diagnostics, runtime errors, completion, hover, Stop,
+  timeouts, output caps and share URLs. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md).
+- **Package discovery:** `veyra search <query> [--take <n>]` queries the NuGet search service
+  for package IDs, versions and descriptions. Veyra 1.2 has no first-party package registry.
+  See [docs/PACKAGE_SEARCH.md](docs/PACKAGE_SEARCH.md).
+- **Fixes:** a stray top-level `}` reports `VEY2015` and terminates instead of hanging the
+  parser; Playground fixes for `err.message`, class field initializers, enum formatting,
+  `text.format`, `text.join` and `std.collections.range`.
+- **Migration:** no breaking project changes. See
+  [docs/MIGRATION_1.1_TO_1.2.md](docs/MIGRATION_1.1_TO_1.2.md).
+
+The 1.1 features — standalone and dependency-aware language server, Zed extension source,
+`using` directives and standard library modules — remain available. See
+[docs/releases/v1.1.0.md](docs/releases/v1.1.0.md).
 
 ## Installation
 
@@ -50,12 +64,12 @@ Download the archive for your platform from the GitHub Releases page:
 
 | Platform | CLI archive | Executable |
 | --- | --- | --- |
-| Windows x64 | `veyra-1.1.0-win-x64.zip` | `veyra.exe` |
-| Windows ARM64 | `veyra-1.1.0-win-arm64.zip` | `veyra.exe` |
-| Linux x64 | `veyra-1.1.0-linux-x64.tar.gz` | `veyra` |
-| Linux ARM64 | `veyra-1.1.0-linux-arm64.tar.gz` | `veyra` |
-| macOS Intel | `veyra-1.1.0-osx-x64.tar.gz` | `veyra` |
-| Apple Silicon | `veyra-1.1.0-osx-arm64.tar.gz` | `veyra` |
+| Windows x64 | `veyra-1.2.0-win-x64.zip` | `veyra.exe` |
+| Windows ARM64 | `veyra-1.2.0-win-arm64.zip` | `veyra.exe` |
+| Linux x64 | `veyra-1.2.0-linux-x64.tar.gz` | `veyra` |
+| Linux ARM64 | `veyra-1.2.0-linux-arm64.tar.gz` | `veyra` |
+| macOS Intel | `veyra-1.2.0-osx-x64.tar.gz` | `veyra` |
+| Apple Silicon | `veyra-1.2.0-osx-arm64.tar.gz` | `veyra` |
 
 Extract the archive and put `veyra` (`veyra.exe` on Windows) and the included `Veyra.Runtime.dll`
 sidecar in the same folder on `PATH`. Release CLI builds are self-contained, so they do not need
@@ -69,7 +83,7 @@ sha256sum -c SHA256SUMS.txt
 ```
 
 ```powershell
-Get-FileHash .\veyra-1.1.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\veyra-1.2.0-win-x64.zip -Algorithm SHA256
 ```
 
 ### VS Code extension
@@ -77,7 +91,7 @@ Get-FileHash .\veyra-1.1.0-win-x64.zip -Algorithm SHA256
 Install the release extension:
 
 ```bash
-code --install-extension veyra-language-1.1.0.vsix
+code --install-extension veyra-language-1.2.0.vsix
 ```
 
 The `.vsix` includes one shared, framework-dependent language server (`server/veyra.dll`)
@@ -91,7 +105,9 @@ Requirements:
 
 - .NET SDK 10.0 (the solution targets `net10.0`). Veyra can install and manage a private SDK
   with `veyra dotnet install`.
-- Node.js/npm (only to build or package the VS Code extension).
+- Node.js/npm (to package the VS Code extension and build the website/Playground bundle).
+- The .NET `wasm-tools` workload (to publish `browser-wasm` applications and build the
+  Playground engine): `dotnet workload install wasm-tools`.
 - A C compiler (optional, for native C interop tests and Native AOT publishing).
 
 ```bash
@@ -125,7 +141,10 @@ veyra dotnet install
   All six are built from the same source by `scripts/package-release.sh`. Each archive contains
 the self-contained `veyra` executable and its `Veyra.Runtime.dll` sidecar.
 - **Published applications:** `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64` and
-  `osx-arm64` through `veyra publish --runtime all`.
+  `osx-arm64` through `veyra publish --runtime all`; browsers through
+  `veyra publish --runtime browser-wasm` (.NET WebAssembly, requires `wasm-tools`).
+- **Website and Playground:** the static site in `website/` is built by
+  `scripts/build-website.sh` and runs the real Veyra compiler in a browser Web Worker.
 - **Execution testing:** release automation and the test suite execute applications on the host
   platform. Other runtime targets are cross-published and inspected. Run published binaries on
   the target operating system to verify native execution.
@@ -139,6 +158,9 @@ veyra run
 veyra build                         # build/debug/MyGame
 veyra build --release               # build/release/MyGame
 veyra publish --runtime all --single-file
+veyra publish --runtime browser-wasm    # requires: dotnet workload install wasm-tools
+veyra serve --port 8080                 # serve publish/browser-wasm/ on loopback
+veyra search Raylib                     # discover NuGet packages
 veyra check
 veyra transpile -o gen
 veyra format --check
@@ -274,7 +296,9 @@ Collections map to distinct runtime types (never one `List<object>`):
   `min`, `max`, `parseInt`, `parseFloat`, `toString`, `readLine`, `readFile`, `writeFile`,
   `appendFile`, `fileExists`, `directoryExists`, `deleteFile`, `random`, `now`, `sleep`, `exit`,
   `panic`, `assert`) require `import std`. Veyra 1.1 adds opt-in modules `std.io`,
-  `std.text`, `std.collections`, `std.math`, `std.time`, `std.json` and `std.env`; see
+  `std.text`, `std.collections`, `std.math`, `std.time`, `std.json` and `std.env`; Veyra 1.2
+  adds `std.browser` for browser-wasm JavaScript interop (see
+  [docs/JAVASCRIPT_INTEROP.md](docs/JAVASCRIPT_INTEROP.md)). See
   [docs/STANDARD_LIBRARY.md](docs/STANDARD_LIBRARY.md).
 - `if` / `else if` / `else` (parentheses optional), `while`, `loop` (with `break`/`continue`),
   `for (item in iterable)`, `switch` with `case` patterns and `default`, `match` expressions.
@@ -490,7 +514,12 @@ veyra add Raylib-cs@8.1.0         # pin a version
 veyra restore                     # restore all dependencies from veyra.toml
 veyra update [Package]            # update one or all dependencies
 veyra remove Raylib-cs
+veyra search Raylib               # search NuGet packages (discovery only)
 ```
+
+`veyra search <query> [--take <n>]` queries the NuGet search service and lists package IDs,
+versions, descriptions and NuGet URLs. Veyra 1.2 does not host a registry or support package
+publishing; see [docs/PACKAGE_SEARCH.md](docs/PACKAGE_SEARCH.md).
 
 Locked entries are reused on `restore`/`run` unless missing or unless `update` is requested.
 Restored assemblies are copied next to built executables. Native assets under
@@ -618,6 +647,8 @@ veyra publish --runtime linux-x64 --single-file
 veyra publish --runtime all --single-file
 veyra publish --runtime win-x64 --framework-dependent
 veyra publish --runtime linux-x64 --aot
+veyra publish --runtime browser-wasm             # publish/browser-wasm/ (needs wasm-tools)
+veyra serve --port 8080                          # serve publish/browser-wasm/ on loopback
 ```
 
 - `--runtime` accepts `win-x64`, `win-x86`, `win-arm64`, `linux-x64`, `linux-arm64`,
@@ -644,6 +675,40 @@ veyra publish --runtime linux-x64 --aot
   guaranteed to publish.
 - The framework-dependent apphost requires a compatible installed .NET runtime.
 
+### Browser WebAssembly publishing
+
+`veyra publish --runtime browser-wasm` uses the official .NET WebAssembly SDK
+(`Microsoft.NET.Sdk.BlazorWebAssembly` plus `wasm-tools`) to publish a real browser app:
+
+```text
+publish/browser-wasm/
+├── index.html          host page
+├── app.js              host module, bridge and JavaScript functions object
+├── app.css             host styles
+├── _framework/         .NET WebAssembly runtime, assemblies, dotnet.js, boot files
+└── assets/             project assets under their relative keys (when configured)
+```
+
+- Requires the `wasm-tools` workload in the .NET 10 SDK Veyra uses (`veyra dotnet info`).
+- `--single-file` and `--aot` are rejected for `browser-wasm` with `VEY5443`. Desktop publish
+  options, manifests and assets keep their behavior.
+- Restored native package assets for `browser-wasm`, native-only desktop assets and native
+  header imports report `VEY5444` before publishing. The check is generic and does not
+  special-case any package. Managed packages work normally.
+- Embedded assets are readable with `Assets.exists`, `Assets.readText` and `Assets.readBytes`.
+  `Assets.load` and filesystem/environment APIs (`std.io`, `std.env`, `std.json`) are not
+  supported in the browser-wasm target in 1.2.
+- `app.js` imports `_framework/dotnet.js`, creates the runtime, configures the interop bridge,
+  exposes `window.VeyraApp.call(functionName, ...args)`, runs the entry point and forwards
+  console output to the page and browser console. See
+  [docs/JAVASCRIPT_INTEROP.md](docs/JAVASCRIPT_INTEROP.md) for `std.browser` calls, typed
+  helpers, async callbacks and exports.
+- `veyra serve [--port <1-65535>] [--output <dir>] [--project <dir>]` serves
+  `publish/browser-wasm/` on `http://127.0.0.1:8080/` (loopback only), sends
+  `application/wasm` for `.wasm`, rejects path traversal, supports HEAD and 404, reports the
+  URL and stops gracefully on Ctrl+C. `VEY5452` means missing output; `VEY5453` means an
+  invalid/unavailable port. See [docs/WEBASSEMBLY.md](docs/WEBASSEMBLY.md).
+
 Release artifacts are built with `bash scripts/package-release.sh` and the GitHub Actions
 workflow in `.github/workflows/release.yml`. See [docs/RELEASING.md](docs/RELEASING.md).
 
@@ -652,7 +717,7 @@ workflow in `.github/workflows/release.yml`. See [docs/RELEASING.md](docs/RELEAS
 Install the release `.vsix`:
 
 ```bash
-code --install-extension veyra-language-1.1.0.vsix
+code --install-extension veyra-language-1.2.0.vsix
 ```
 
 Then run `veyra setup vscode` in a project. It writes `.vscode/settings.json` (file
@@ -692,7 +757,7 @@ handles `initialize`, `shutdown`, `exit`, cancellation and document synchronizat
 
 ```bash
 veyra lsp --stdio
-veyra lsp --version             # Veyra Language Server 1.1.0
+veyra lsp --version             # Veyra Language Server 1.2.0
 ```
 
 See [docs/LSP.md](docs/LSP.md) for capabilities, protocol errors and editor configuration.
@@ -716,7 +781,9 @@ veyra check [file.vey]                veyra clean
 veyra transpile [-o <file.cs|dir>]    veyra format [files...] [--check]
 veyra add <Pkg[@ver]>                 veyra remove <Pkg>
 veyra restore                         veyra update [Pkg]
-veyra publish [--runtime <rid>|all] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]
+veyra search <query> [--take <n>]
+veyra publish [--runtime <rid>|all|browser-wasm] [--self-contained|--framework-dependent] [--single-file] [--aot] [--verbose] [-o <dir>]
+veyra serve [--port <1-65535>] [--output <dir>] [--project <dir>]
 veyra setup vscode | zed
 veyra lsp [--stdio]                    veyra lsp --version | --help
 veyra profile list|install|create|use
@@ -775,9 +842,9 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
   package changes automatically, including external NuGet restores and `veyra restore` runs.
   For explicit imports use `import Raylib_cs` or `using Raylib_cs`; fully qualified names such
   as `Raylib_cs.Color.White` and `Raylib.InitWindow(...)` work too. After installing an
-  updated 1.1.0 VSIX over an existing 1.1.0 installation, reload the extension window; if the
+  updated 1.2.0 VSIX over an existing installation, reload the extension window; if the
   same diagnostics remain, uninstall/reinstall the extension or run
-  `code --install-extension veyra-language-1.1.0.vsix --force`, clear a stale
+  `code --install-extension veyra-language-1.2.0.vsix --force`, clear a stale
   `veyra.server.path`/`VEYRA_SERVER_PATH`, and compare the logged bundled server hash. The
   extension now ignores implicit development build output beside the workspace.
 - **Asset diagnostics (`VEY5450`–`VEY5456`)** — fix paths in `[assets]`; directories map their
@@ -801,6 +868,26 @@ Veyra keeps a registry of SDK installations in `$VEYRA_HOME/dotnet.json`:
   runtime and never falls back to an incompatible server. The extension watches
   `veyra.toml`, `veyra.lock.json` and `.vey` files, so dependency edits and restores trigger
   a fresh language-server snapshot.
+- **Browser publish asks for a workload (`wasm-tools`)** — run
+  `dotnet workload install wasm-tools` with the .NET 10 SDK Veyra uses (`veyra dotnet info`),
+  then rerun `veyra publish --runtime browser-wasm --verbose`.
+- **`VEY5444` during browser publish** — a package or native header import supplies native code
+  that cannot run in WebAssembly. Remove the native dependency for the browser build, or use
+  JavaScript interop / managed .NET packages. Desktop publishing is unaffected.
+- **`veyra serve` reports `VEY5452`** — `publish/browser-wasm/index.html` is missing; run
+  `veyra publish --runtime browser-wasm` first or pass `--output <dir>`.
+- **`veyra serve` reports `VEY5453`** — the port is invalid or already in use; choose another
+  with `--port`, for example `--port 8081`.
+- **Blank browser page** — serve over HTTP with `veyra serve` (not `file://`), confirm
+  `_framework/dotnet.js` and `.wasm` files return 200 with `application/wasm`, and check the
+  browser console. Hosting the published folder requires serving `.wasm` as
+  `application/wasm`.
+- **Playground stops a program** — limits are 4,000,000 steps, 4 seconds interpreted time,
+  call depth 400, 200,000 output characters and a 6.5-second Worker timeout; Stop terminates
+  the Worker. `std.io`, `std.json`, `std.browser`, `std.env`, NuGet packages and native imports
+  are intentionally unavailable in the Playground.
+- **`veyra search` fails (`VEY5437`)** — the NuGet search service is unreachable or returned an
+  error; check network access. Package restore/build do not depend on the search service.
 - **`veyra format --check` fails** — run `veyra format` to rewrite files, then recheck.
 
 ## Repository layout
@@ -818,11 +905,15 @@ src/Veyra.Runtime     Collections, dynamic helpers, standard library, Assets run
 src/Veyra.Cli         CLI, compiler pipeline, asset/package management, SDK build/publish, cache, formatter
 src/Veyra.Cli/LanguageServer  Shared LSP server (stdio JSON-RPC), used by 'veyra lsp'
 src/Veyra.LanguageServer  Compatibility executable around the shared LSP server
+src/Veyra.Playground  WebAssembly compiler + IR interpreter engine for the website Playground
+website               Official static website, docs content, Playground and browser tests target
 editors/vscode        VS Code extension (grammar, snippets, language client, commands)
 editors/zed           Zed extension (Rust glue, Tree-sitter grammar, language config/queries)
-scripts               Release packaging script
-docs                  Guides for using, std library, LSP, Zed, migration, releasing and release notes
+examples              Runnable example projects used by the Showcase (hello, collections, browser-greeter)
+scripts               Release packaging and website build scripts
+docs                  Guides for using, std library, browser WebAssembly, JS interop, Playground, LSP, Zed, migrations, releasing and release notes
 tests/                xUnit tests: Lexer, Parser, Semantics, CodeGen, LanguageServer, Integration
+tests/browser         Real Chromium (Playwright) tests for browser-wasm output and the website/Playground
 ```
 
 The compiler architecture does not depend on brace syntax internally: profiles provide keyword
@@ -856,11 +947,30 @@ roles, variable templates and a block style; all frontends produce the same AST.
   platform-specific package native assets, single-file native library loading, CLI validation,
   paths with spaces, and release packaging metadata. Veyra 1.1 tests cover `using` name
   resolution, ambiguity/visibility/aliases, .NET interop with `using`, every standard library
-  module, error handling and 1.0 compatibility.
+  module, error handling and 1.0 compatibility. Veyra 1.2 tests cover the parser stray-brace
+  regression, static server MIME/traversal/404/HEAD behavior, `serve` diagnostics,
+  browser-wasm option validation, generic `VEY5444` native-asset validation, runtime interop
+  helpers and desktop error, NuGet search query/argument validation, and a real
+  `browser-wasm` publish output check when the `wasm-tools` workload is installed.
 
-Release artifacts are further verified in this repository by running
-`bash scripts/package-release.sh --version 1.1.0` and checking the generated archives, VSIX
+Release artifacts are verified in this repository by running
+`bash scripts/package-release.sh --version 1.2.0` and checking the generated archives, VSIX
 contents and `SHA256SUMS.txt`.
+
+Real browser tests live in `tests/browser/` (Playwright + Chromium):
+
+```bash
+bash scripts/build-website.sh                     # website + Playground engine -> website/dist
+cd tests/browser && npm install && npx playwright install chromium
+# browser-wasm app:
+tests/browser> BROWSER_APP_URL=http://127.0.0.1:8091/ npm run test:browser-app
+# built website and Playground:
+tests/browser> WEBSITE_URL=http://127.0.0.1:8093 npm run test:website
+```
+
+See [tests/browser/README.md](tests/browser/README.md). The website can be served with any
+static server that sends correct MIME types. `scripts/build-website.sh` publishes the
+Playground engine and builds `website/dist`.
 
 ## Known limitations and design decisions
 
@@ -894,6 +1004,13 @@ contents and `SHA256SUMS.txt`.
 - Release `.vsix` packaging, the extracted framework-dependent server, and runtime detection
   are tested directly; the VS Code extension was not activated inside a running VS Code
   desktop window in this environment.
+- Browser-wasm in 1.2 has no native package libraries, threads, blocking `sleep` or writable
+  filesystem; use JavaScript interop and the browser's APIs. The Playground interprets Veyra
+  IR for a curated core subset and does not run the C# code generator, NuGet packages or
+  arbitrary .NET APIs. Its shared links encode source in the URL query; no code is stored on a
+  server. The website has no backend, accounts or first-party package registry.
+- Zed extension metadata reports 1.2.0, but the extension is source-only and not yet published
+  in the Zed registry (a pinned grammar commit and registry submission are still required).
 - Zed: the extension manifest, configuration, Tree-sitter grammar (generated and compiled
   natively with `tree-sitter`) and queries were validated; the Rust/WASM extension was not
   compiled and the extension was not installed or run inside Zed because Rust and Zed are not

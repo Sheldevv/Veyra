@@ -13,6 +13,12 @@ public sealed class SemanticOptions
     public IReadOnlyList<string> ReferencePaths { get; init; } = Array.Empty<string>();
     /// <summary>Path to Veyra.Runtime.dll, used to type-check interop with runtime collection types.</summary>
     public string? RuntimeAssemblyPath { get; init; }
+    /// <summary>In-memory Veyra.Runtime.dll image, used by browser hosts without a file system.</summary>
+    public byte[]? RuntimeAssemblyImage { get; init; }
+    /// <summary>Additional in-memory metadata reference images, used by browser hosts without a file system.</summary>
+    public IReadOnlyList<byte[]> ReferenceImages { get; init; } = Array.Empty<byte[]>();
+    /// <summary>When false, framework assemblies are not loaded from TPA (used by browser hosts).</summary>
+    public bool LoadFrameworkMetadata { get; init; } = true;
     /// <summary>Variable scope mappings from the active language profile (keyword -> block/function scope).</summary>
     public IReadOnlyDictionary<string, VariableScopeKind> ScopeMappings { get; init; } = new Dictionary<string, VariableScopeKind>();
     /// <summary>Directories searched for native header files.</summary>

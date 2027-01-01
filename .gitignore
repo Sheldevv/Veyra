@@ -11,3 +11,8 @@ release/
 artifacts/
 editors/vscode/server/
 editors/vscode/*.vsix
+
+# Example build outputs
+examples/*/build/
+examples/*/publish/
+examples/*/packages/

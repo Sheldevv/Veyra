@@ -89,4 +89,4 @@ Automated tests cover in-process language features, a real stdio process for bot
 compatibility executable and `veyra lsp`, initialize/shutdown/exit, malformed JSON, unknown
 methods, document changes, `using` diagnostics and `using`/std completion. The VS Code
 extension is packaged and inspected; it was not activated inside a running VS Code desktop
-window in this environment.
+window in this environment; the framework-dependent server and runtime detection were validated outside VS Code.

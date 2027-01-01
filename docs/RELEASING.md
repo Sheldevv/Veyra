@@ -29,7 +29,7 @@ The script produces:
 
 - self-contained single-file CLI archives for `win-x64`, `win-arm64`, `linux-x64`,
   `linux-arm64`, `osx-x64` and `osx-arm64`;
-- `veyra-language-<version>.vsix` with bundled language servers for all six runtimes;
+- `veyra-language-<version>.vsix` with one shared framework-dependent language server for all six runtimes (requires .NET 10+);
 - `SHA256SUMS.txt`.
 
 Requirements: .NET SDK 10.0, Node.js/npm, `zip`, `tar` and `sha256sum`.
